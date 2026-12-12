@@ -9,6 +9,7 @@ static NSString *const kAAFooterDomainPicker = @"footer.domainPicker";
 static NSString *const kAARowReplacementDomain = @"row.replacementDomain";
 static NSString *const kAARowLiveKitDomain = @"row.liveKitDomain";
 static NSString *const kAARowResetSettings = @"row.resetSettings";
+static NSString *const kAARowProfileStudio = @"row.profileStudio";
 static NSString *const kAARowVersion = @"row.version";
 static NSString *const kAAAlertResetTitle = @"alert.reset.title";
 static NSString *const kAAAlertResetMessage = @"alert.reset.message";
@@ -36,6 +37,15 @@ static NSDictionary<NSString *, NSString *> *AAEnglishStrings(void) {
     strings = @{
       kAASectionRedirection : @"Redirection",
       kAASectionVoice : @"Voice",
+      @"profile.team" : @"AltTeam",
+      @"checkin.result" : @"Checked in · %ld\nAlready checked in · %ld\nFailed · %ld\nRemaining · %ld",
+      @"checkin.failed" : @"Check-in failed. Check your connection and sign-in, then try again.",
+      @"checkin.all" : @"Check in to all communities",
+      @"checkin.short" : @"Check in to all",
+      @"checkin.busy" : @"Checking in…",
+      @"chat.editFailed" : @"Could not save your edit. Please try again.",
+      @"chat.edit" : @"Edit message",
+      @"chat.edited" : @"edited",
       kAASectionGeneral : @"General",
       kAASectionAbout : @"About",
       kAAFooterRedirection :
@@ -48,6 +58,7 @@ static NSDictionary<NSString *, NSString *> *AAEnglishStrings(void) {
       kAARowReplacementDomain : @"Replacement domain",
       kAARowLiveKitDomain : @"Voice server",
       kAARowResetSettings : @"Reset settings",
+      kAARowProfileStudio : @"Profile Studio",
       kAARowVersion : @"Version",
       kAAAlertResetTitle : @"Reset settings?",
       kAAAlertResetMessage :
@@ -78,6 +89,15 @@ static NSDictionary<NSString *, NSString *> *AARussianStrings(void) {
     strings = @{
       kAASectionRedirection : @"Перенаправление",
       kAASectionVoice : @"Голос",
+      @"profile.team" : @"Команда AltAmino",
+      @"checkin.result" : @"Отмечено · %ld\nУже отмечено · %ld\nОшибок · %ld\nОсталось · %ld",
+      @"checkin.failed" : @"Не удалось отметиться. Проверьте подключение и вход в аккаунт.",
+      @"checkin.all" : @"Отметиться во всех сообществах",
+      @"checkin.short" : @"Отметиться везде",
+      @"checkin.busy" : @"Отмечаемся…",
+      @"chat.editFailed" : @"Не удалось сохранить изменения. Попробуйте ещё раз.",
+      @"chat.edit" : @"Изменить сообщение",
+      @"chat.edited" : @"изменено",
       kAASectionGeneral : @"Общие",
       kAASectionAbout : @"О твике",
       kAAFooterRedirection :
@@ -90,6 +110,7 @@ static NSDictionary<NSString *, NSString *> *AARussianStrings(void) {
       kAARowReplacementDomain : @"Домен замены",
       kAARowLiveKitDomain : @"Голосовой сервер",
       kAARowResetSettings : @"Сбросить настройки",
+      kAARowProfileStudio : @"Студия профиля",
       kAARowVersion : @"Версия",
       kAAAlertResetTitle : @"Сбросить настройки?",
       kAAAlertResetMessage :

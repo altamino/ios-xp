@@ -2,6 +2,7 @@
 #import "AALocalization.h"
 #import "AASettings.h"
 #import "AASettingsDomainPickerViewController.h"
+#import "../features/AAProfile.h"
 
 typedef NS_ENUM(NSInteger, AASettingsSection) {
   AASettingsSectionRedirection = 0,
@@ -41,7 +42,7 @@ typedef NS_ENUM(NSInteger, AASettingsSection) {
   case AASettingsSectionRedirection:
     return 1;
   case AASettingsSectionGeneral:
-    return 1;
+    return 2;
   default:
     return 1;
   }
@@ -102,6 +103,17 @@ typedef NS_ENUM(NSInteger, AASettingsSection) {
     return cell;
   }
 
+  if (indexPath.section == AASettingsSectionGeneral && indexPath.row == 0) {
+    UITableViewCell *cell =
+        [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault
+                               reuseIdentifier:nil];
+    cell.textLabel.text = AALocalizedString(@"row.profileStudio");
+    cell.imageView.image = [UIImage systemImageNamed:@"sparkles"];
+    cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+
+    return cell;
+  }
+
   if (indexPath.section == AASettingsSectionGeneral) {
     UITableViewCell *cell =
         [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault
@@ -142,7 +154,11 @@ typedef NS_ENUM(NSInteger, AASettingsSection) {
   }
 
   if (indexPath.section == AASettingsSectionGeneral) {
-    [self confirmReset];
+    if (indexPath.row == 0) {
+      AAOpenProfileStudio(self, 0);
+    } else {
+      [self confirmReset];
+    }
   }
 }
 

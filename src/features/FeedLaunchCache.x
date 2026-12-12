@@ -91,6 +91,36 @@ static NSDictionary *AAFeedLoad(NSString *key) {
     return entry;
 }
 
+// Every reply's "api:timestamp" re-syncs the app's server clock
+// (NDCServerTimeSynchronizer), and POST bodies are stamped with that clock. A
+// cached reply carries the time it was saved, so the clock would go back by
+// the age of the copy and the server would reject the next POSTs as expired
+// until a fresh reply arrives. Hand cached replies out with the current time.
+static NSData *AAWithCurrentTimestamp(NSData *data) {
+    NSData *marker = [@"\"api:timestamp\":\"" dataUsingEncoding:NSUTF8StringEncoding];
+    NSRange head = NSMakeRange(0, MIN((NSUInteger)512, data.length));
+    NSRange found = [data rangeOfData:marker options:0 range:head];
+    if (found.location == NSNotFound) return data;
+
+    NSUInteger start = NSMaxRange(found);
+    NSRange end = [data rangeOfData:[@"\"" dataUsingEncoding:NSUTF8StringEncoding] options:0 range:NSMakeRange(start, data.length - start)];
+    if (end.location == NSNotFound) return data;
+
+    static NSDateFormatter *formatter;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        formatter = [NSDateFormatter new];
+        formatter.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+        formatter.timeZone = [NSTimeZone timeZoneWithAbbreviation:@"UTC"];
+        formatter.dateFormat = @"yyyy-MM-dd'T'HH:mm:ss'Z'";
+    });
+    NSData *now = [[formatter stringFromDate:[NSDate date]] dataUsingEncoding:NSUTF8StringEncoding];
+
+    NSMutableData *fixed = [data mutableCopy];
+    [fixed replaceBytesInRange:NSMakeRange(start, end.location - start) withBytes:now.bytes length:now.length];
+    return fixed;
+}
+
 @interface AAFeedCacheProtocol : NSURLProtocol
 @property (nonatomic, strong) NSURLSessionDataTask *innerTask;
 @property (nonatomic, strong) NSThread *clientThread;
@@ -135,7 +165,7 @@ static NSDictionary *AAFeedLoad(NSString *key) {
     if (entry) {
         NSHTTPURLResponse *response = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:200 HTTPVersion:@"HTTP/2" headerFields:entry[@"h"]];
         [self.client URLProtocol:self didReceiveResponse:response cacheStoragePolicy:NSURLCacheStorageNotAllowed];
-        [self.client URLProtocol:self didLoadData:entry[@"d"]];
+        [self.client URLProtocol:self didLoadData:AAWithCurrentTimestamp(entry[@"d"])];
         [self.client URLProtocolDidFinishLoading:self];
 
         // refresh for next launch
