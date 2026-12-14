@@ -1,4 +1,6 @@
 #import "AltMark.h"
+#import "AltMarkDraw.h"
+#import "AltBlocksHost.h"
 #import <CoreText/CoreText.h>
 #import <objc/runtime.h>
 
@@ -54,9 +56,18 @@ static NSRange AAMapped(NSInteger *pos, NSInteger n, NSInteger start, NSInteger 
 
 #pragma mark - attributes
 
+// the font with a transform (slant, width) baked in; CTFont and UIFont are the same object
+static UIFont *AAFontWithMatrix(UIFont *font, CGAffineTransform m) {
+  CTFontRef copy = CTFontCreateCopyWithAttributes((__bridge CTFontRef)font, font.pointSize, &m, NULL);
+  return copy ? (__bridge_transfer UIFont *)copy : font;
+}
 static void AAEachFont(NSMutableAttributedString *s, NSRange r, UIFont *(^change)(UIFont *font)) {
   [s enumerateAttribute:NSFontAttributeName inRange:r options:0 usingBlock:^(UIFont *font, NSRange sub, BOOL *stop) {
     UIFont *next = change(font ?: [UIFont systemFontOfSize:15]);
+    // keep a slant/width matrix through trait and family changes
+    CGAffineTransform matrix = font ? CTFontGetMatrix((__bridge CTFontRef)font) : CGAffineTransformIdentity;
+    if (next && !CGAffineTransformIsIdentity(matrix) && CGAffineTransformIsIdentity(CTFontGetMatrix((__bridge CTFontRef)next)))
+      next = AAFontWithMatrix(next, matrix);
     if (next) [s addAttribute:NSFontAttributeName value:next range:sub];
   }];
 }
@@ -172,7 +183,12 @@ static void AAApplySpan(NSMutableAttributedString *s, NSRange r, AAMarkSpan *spa
   else if ([k isEqual:@"U"]) [s addAttribute:NSUnderlineStyleAttributeName value:@(NSUnderlineStyleSingle) range:r];
   else if ([k isEqual:@"S"]) [s addAttribute:NSStrikethroughStyleAttributeName value:@(NSUnderlineStyleSingle) range:r];
   else if ([k isEqual:@"COLOR"]) AASetColor(s, v, r);
-  else if ([k isEqual:@"BG"] || [k isEqual:@"CARD"]) [s addAttribute:NSBackgroundColorAttributeName value:v range:r];
+  else if ([k isEqual:@"BG"]) [s addAttribute:NSBackgroundColorAttributeName value:v range:r];
+  else if ([k isEqual:@"CARD"] || [k isEqual:@"BOX"]) {
+    // whole-line backgrounds drawn by the text view; plain background where it can't
+    [s addAttribute:NSBackgroundColorAttributeName value:[k isEqual:@"BOX"] ? [(UIColor *)v colorWithAlphaComponent:0.18] : v range:r];
+    [s addAttribute:AAFxAttributeName value:@{@"k": k, @"color": v} range:r];
+  }
   else if ([k isEqual:@"GLOW"]) [s addAttribute:NSShadowAttributeName value:AAShadowMake(v, MAX(6, size * 0.5), CGSizeZero) range:r];
   else if ([k isEqual:@"NEON"]) {
     AASetColor(s, AABlend(v, UIColor.whiteColor, 0.5), r);
@@ -182,18 +198,33 @@ static void AAApplySpan(NSMutableAttributedString *s, NSRange r, AAMarkSpan *spa
   else if ([k isEqual:@"EMBOSS"]) [s addAttribute:NSShadowAttributeName value:AAShadowMake(v, 0, CGSizeMake(1, 1.5)) range:r];
   else if ([k isEqual:@"GLITCH"]) [s addAttribute:NSShadowAttributeName value:AAShadowMake([UIColor colorWithRed:1 green:0 blue:0.4 alpha:0.85], 0, CGSizeMake(-1.5, 0)) range:r];
   else if ([k isEqual:@"BLUR"] || [k isEqual:@"SECRET"]) {
+    // Android: a shadow in the text color, the text itself nearly transparent
+    BOOL secret = [k isEqual:@"SECRET"];
     UIColor *c = AATextColor(s, r, base);
-    [s addAttribute:NSShadowAttributeName value:AAShadowMake(c, MAX(4, size * 0.3), CGSizeZero) range:r];
-    AASetColor(s, UIColor.clearColor, r);
+    CGFloat blur = secret ? MAX(2, size * 0.45) : MAX(1.3, size * 0.3);
+    [s addAttribute:NSShadowAttributeName value:AAShadowMake([c colorWithAlphaComponent:1], blur, CGSizeZero) range:r];
+    [s addAttribute:AAFxAttributeName value:@{@"k": @"BLUR", @"color": [c colorWithAlphaComponent:1], @"blur": @(blur)} range:r];
+    AASetColor(s, [c colorWithAlphaComponent:(secret ? 0x08 : 0x10) / 255.0], r);
+    if (secret) [s addAttribute:AATapAttributeName value:@{@"k": @"SECRET", @"color": c} range:r];
   } else if ([k isEqual:@"SPOILER"]) {
-    UIColor *c = [AATextColor(s, r, base) colorWithAlphaComponent:1];
+    UIColor *orig = AATextColor(s, r, base);
+    UIColor *c = [orig colorWithAlphaComponent:1];
     AASetColor(s, c, r);
     [s addAttribute:NSBackgroundColorAttributeName value:c range:r];
     [s removeAttribute:NSShadowAttributeName range:r];
+    [s addAttribute:AATapAttributeName value:@{@"k": @"SPOILER", @"color": orig} range:r];
+  } else if ([k isEqual:@"NOTE"]) {
+    [s addAttribute:NSUnderlineStyleAttributeName value:@(NSUnderlineStyleSingle) range:r];
+    [s addAttribute:AATapAttributeName value:@{@"k": @"NOTE", @"text": v ?: @""} range:r];
+  } else if ([k isEqual:@"COPY"]) {
+    [s addAttribute:NSBackgroundColorAttributeName value:[UIColor colorWithRed:0x8B / 255.0 green:0x5C / 255.0 blue:0xF6 / 255.0 alpha:0x22 / 255.0] range:r];
+    [s addAttribute:AATapAttributeName value:@{@"k": @"COPY", @"text": v ?: @""} range:r];
   } else if ([k isEqual:@"OUTLINE"] || [k isEqual:@"HOLLOW"]) {
+    // Android: stroke only, max(2px, 7% of the size) wide; NSStrokeWidth is a percentage of the size
     UIColor *c = [v isKindOfClass:UIColor.class] ? v : AATextColor(s, r, base);
-    [s addAttribute:NSStrokeWidthAttributeName value:@3 range:r];
+    [s addAttribute:NSStrokeWidthAttributeName value:@(MAX(0.67, size * 0.07) / MAX(size, 1) * 100) range:r];
     [s addAttribute:NSStrokeColorAttributeName value:c range:r];
+    AASetColor(s, c, r);
   } else if ([k isEqual:@"OPACITY"]) {
     CGFloat a = [v doubleValue];
     [s enumerateAttribute:NSForegroundColorAttributeName inRange:r options:0 usingBlock:^(UIColor *c, NSRange sub, BOOL *stop) {
@@ -210,16 +241,31 @@ static void AAApplySpan(NSMutableAttributedString *s, NSRange r, AAMarkSpan *spa
   else if ([k isEqual:@"SUP"] || [k isEqual:@"SUB"]) {
     AAEachFont(s, r, ^UIFont *(UIFont *f) { return [f fontWithSize:f.pointSize * 0.7]; });
     [s addAttribute:NSBaselineOffsetAttributeName value:@([k isEqual:@"SUP"] ? size * 0.35 : -size * 0.15) range:r];
-  } else if ([k isEqual:@"GRAD"] || [k isEqual:@"VGRAD"]) AAGradient(s, r, v);
+  } else if ([k isEqual:@"GRAD"]) {
+    // Android's Gradient span: a shader as wide as the text, mirrored; per-character colors where it can't be drawn
+    AAGradient(s, r, v);
+    CGFloat w = MAX([s attributedSubstringFromRange:r].size.width, size);
+    [s addAttribute:AAFxAttributeName value:@{@"k": @"GRAD", @"colors": v, @"w": @(w)} range:r];
+  }
   else if ([k isEqual:@"ALT"] || [k isEqual:@"STRIPES"]) AACycle(s, r, v);
   else if ([k isEqual:@"ALIGN"]) AAParagraph(s, r, ^(NSMutableParagraphStyle *p) { p.alignment = [v integerValue]; });
   else if ([k isEqual:@"INDENT"]) AAParagraph(s, r, ^(NSMutableParagraphStyle *p) {
     p.firstLineHeadIndent += [v doubleValue];
     p.headIndent += [v doubleValue];
   });
-  else if ([k isEqual:@"QUOTE"]) AAParagraph(s, r, ^(NSMutableParagraphStyle *p) { p.headIndent += 14; });
-  else if ([k isEqual:@"OBLIQUE"]) [s addAttribute:NSObliquenessAttributeName value:v range:r];
-  else if ([k isEqual:@"EXPAND"]) [s addAttribute:NSExpansionAttributeName value:v range:r];
+  else if ([k isEqual:@"QUOTE"]) {
+    // Android's QuoteSpan: a 2px stripe and a 2px gap before the text; the stripe is drawn by the text view
+    AAParagraph(s, r, ^(NSMutableParagraphStyle *p) { p.firstLineHeadIndent += 4.0 / 3; p.headIndent += 4.0 / 3; });
+    [s addAttribute:AAFxAttributeName value:@{@"k": @"QUOTE", @"color": v} range:[s.string paragraphRangeForRange:r]];
+  }
+  else if ([k isEqual:@"OBLIQUE"] || [k isEqual:@"EXPAND"]) {
+    // Android's textSkewX / textScaleX, as the font's own matrix (text views ignore obliqueness and expansion)
+    CGAffineTransform m = [k isEqual:@"OBLIQUE"] ? CGAffineTransformMake(1, 0, [v doubleValue], 1, 0, 0)
+                                                 : CGAffineTransformMakeScale(exp([v doubleValue]), 1);
+    AAEachFont(s, r, ^UIFont *(UIFont *f) {
+      return AAFontWithMatrix(f, CGAffineTransformConcat(m, CTFontGetMatrix((__bridge CTFontRef)f)));
+    });
+  }
   else if ([k isEqual:@"ULINE"]) {
     NSArray *u = v;
     [s addAttribute:NSUnderlineStyleAttributeName value:u[0] range:r];
@@ -231,12 +277,29 @@ void AAMarkApply(NSMutableAttributedString *rendered, AAMarked *marked, UIColor 
   if (!marked.spans.count || !rendered.length) return;
   NSInteger n = marked.text.length;
   NSInteger *pos = AAMatch(marked.text, rendered.string);
+  NSMutableArray *runs = [NSMutableArray array];
   for (AAMarkSpan *span in marked.spans) {
     NSRange r = AAMapped(pos, n, span.start, span.end);
     if (r.location == NSNotFound || NSMaxRange(r) > rendered.length) continue;
+    if ([span.kind isEqual:@"RUN"]) { [runs addObject:@[[NSValue valueWithRange:r], span.value]]; continue; }
     AAApplySpan(rendered, r, span, base);
   }
   free(pos);
+  // short runs drawn by themselves, after every other style is on them; later ones first so ranges stay valid
+  [runs sortUsingComparator:^NSComparisonResult(NSArray *a, NSArray *b) {
+    NSUInteger x = [a[0] rangeValue].location, y = [b[0] rangeValue].location;
+    return x > y ? NSOrderedAscending : x < y ? NSOrderedDescending : NSOrderedSame;
+  }];
+  NSUInteger floor = NSNotFound;
+  for (NSArray *run in runs) {
+    NSRange r = [run[0] rangeValue];
+    // an outer run already took these characters
+    if (floor != NSNotFound && NSMaxRange(r) > floor) continue;
+    NSAttributedString *made = AARunAttachment([rendered attributedSubstringFromRange:r], run[1]);
+    if (!made.length) continue;
+    [rendered replaceCharactersInRange:r withAttributedString:made];
+    floor = r.location;
+  }
 }
 
 #pragma mark - hooks
@@ -269,25 +332,26 @@ static AAMarked *AACachedParse(NSString *text) {
 // Every ndc_attributedString... variant ends up here.
 - (id)ndc_attributedStringWithStyle:(NSUInteger)style fontForStyle:(id)fonts color:(UIColor *)color linkFont:(UIFont *)linkFont
                       lineBreakMode:(NSInteger)mode allowsAutoDetectLinks:(BOOL)links allowsTitledLinks:(BOOL)titled allowsStyle:(BOOL)allowsStyle {
-  if (AAInside || [self rangeOfString:@"["].location == NSNotFound)
-    return %orig;
+  BOOL blocks = !AAInside && AABlocksHasToken(self);
+  if (AAInside || ([self rangeOfString:@"["].location == NSNotFound && !blocks))
+    return blocks ? AABlocksWithAttachments(%orig, color) : %orig;
   // allowsStyle is about the app's own markers: the post and bio pages split
   // paragraphs themselves and render each with it off, so AltMark still applies.
   AAMarked *marked = AACachedParse([self copy]);
   NSString *text = marked.text;
-  if ([text isEqualToString:self] && !marked.spans.count) return %orig;
+  if ([text isEqualToString:self] && !marked.spans.count) return blocks ? AABlocksWithAttachments(%orig, color) : %orig;
   AAInside = YES;
   id result = [text ndc_attributedStringWithStyle:style fontForStyle:fonts color:color linkFont:linkFont lineBreakMode:mode
                             allowsAutoDetectLinks:links allowsTitledLinks:titled allowsStyle:allowsStyle];
   AAInside = NO;
-  if (![result isKindOfClass:NSAttributedString.class] || !marked.spans.count) return result;
+  if (![result isKindOfClass:NSAttributedString.class] || !marked.spans.count) return blocks ? AABlocksWithAttachments(result, color) : result;
   NSMutableAttributedString *styled = [result mutableCopy];
   @try {
     AAMarkApply(styled, marked, color);
   } @catch (NSException *e) {
-    return result;
+    return blocks ? AABlocksWithAttachments(result, color) : result;
   }
-  return styled;
+  return blocks ? AABlocksWithAttachments(styled, color) : styled;
 }
 
 // The app reads every [word] at a paragraph start as its own style marker and
@@ -339,6 +403,33 @@ static AAMarked *AACachedParse(NSString *text) {
   return plain;
 }
 %end
+
+// Text views showing AltMark effects get the drawing and tap handling for them.
+%hook UITextView
+- (void)setAttributedText:(NSAttributedString *)text {
+  BOOL fx = AAFxNeeded(text);
+  // TextKit 1 before the text goes in: the effects are drawn by its layout manager
+  if (fx) [self layoutManager];
+  %orig;
+  if (fx) AAFxInstall(self);
+}
+%end
+
+%end
+
+// Post and bio text views only take taps on links (hitTest returns nil elsewhere),
+// so taps on spoilers, notes, copy runs and blocks never reached their handlers.
+@interface DTKTouchibilityTextView : UITextView
+@end
+
+%group AltMarkTouch
+%hook DTKTouchibilityTextView
+- (UIView *)hitTest:(CGPoint)p withEvent:(UIEvent *)event {
+  UIView *hit = %orig;
+  if (hit || self.hidden || self.alpha < 0.01 || !self.userInteractionEnabled || ![self pointInside:p withEvent:event]) return hit;
+  return (AAFxTapAt(self, p) || AABlocksTapAt(self, p)) ? self : hit;
+}
+%end
 %end
 
 %ctor {
@@ -346,4 +437,6 @@ static AAMarked *AACachedParse(NSString *text) {
   if (class_getInstanceMethod(NSString.class, @selector(ndc_attributedStringWithStyle:fontForStyle:color:linkFont:lineBreakMode:allowsAutoDetectLinks:allowsTitledLinks:allowsStyle:)) &&
       class_getInstanceMethod(NSString.class, @selector(ndc_plainTextWithInternalMarkupRemoved)))
     %init(AltMark);
+  Class touch = NSClassFromString(@"DTKTouchibilityTextView");
+  if (touch && class_getInstanceMethod(touch, @selector(hitTest:withEvent:))) %init(AltMarkTouch);
 }

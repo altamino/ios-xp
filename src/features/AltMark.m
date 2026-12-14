@@ -201,19 +201,28 @@ static NSArray *AAAlert(NSString *arg) {
   return @[@"\u2139", @0xFF3B82F6];
 }
 
-// AltMarkFx.spans, as attribute kinds the renderer understands. Effects that
-// need custom drawing on Android use the closest text attribute here.
+// AltMarkFx.spans. "RUN" is a short run drawn by itself (an Android ReplacementSpan),
+// the rest are attributes or effects the renderer draws.
+static NSArray *AARun(NSString *k, id color, NSArray *colors, CGFloat value, NSString *extra) {
+  NSMutableDictionary *d = [NSMutableDictionary dictionaryWithObject:k forKey:@"k"];
+  if (color) d[@"color"] = color;
+  if (colors) d[@"colors"] = colors;
+  d[@"value"] = @(value);
+  if (extra) d[@"extra"] = extra;
+  return @[@[@"RUN", d]];
+}
 static NSArray<NSArray *> *AAFxSpans(NSString *name, NSString *arg, NSString *text) {
+  BOOL fits = AAShortRun(text);
   if ([name isEqual:@"NEON"]) return @[@[@"NEON", AARGB(AACol(arg, 0xFFEC4899))]];
   if ([name isEqual:@"BLUR"]) return @[@[@"BLUR"]];
-  if ([name isEqual:@"SLANT"]) return @[@[@"OBLIQUE", @0.25]];
-  if ([name isEqual:@"WIDE"]) return @[@[@"EXPAND", @0.3]];
-  if ([name isEqual:@"NARROW"]) return @[@[@"EXPAND", @-0.25]];
+  if ([name isEqual:@"SLANT"]) return @[@[@"OBLIQUE", @0.3]];
+  if ([name isEqual:@"WIDE"]) return @[@[@"EXPAND", @(log(1.35))]];
+  if ([name isEqual:@"NARROW"]) return @[@[@"EXPAND", @(log(0.75))]];
   if ([name isEqual:@"CODE"]) return @[@[@"FONT", @"mono"], @[@"BG", AARGB(0x33888888)]];
-  if ([name isEqual:@"NOTE"]) return arg ? @[@[@"ULINE", @[@(NSUnderlineStyleSingle | NSUnderlinePatternDot), NSNull.null]]] : nil;
+  if ([name isEqual:@"NOTE"]) return arg ? @[@[@"NOTE", AATrim(arg)]] : nil;
   if ([name isEqual:@"HOLO"]) {
     NSArray *c = @[AARGB(0xFFF9A8D4), AARGB(0xFFC4B5FD), AARGB(0xFF93C5FD), AARGB(0xFF99F6E4), AARGB(0xFFFDE68A), AARGB(0xFFF9A8D4)];
-    return @[@[@"GRAD", c]];
+    return fits ? AARun(@"GRUN", nil, c, 0, nil) : @[@[@"GRAD", c]];
   }
   if ([name isEqual:@"CARD"]) {
     NSNumber *c = AAColorValue(arg ?: @"violet");
@@ -222,34 +231,58 @@ static NSArray<NSArray *> *AAFxSpans(NSString *name, NSString *arg, NSString *te
     if (!arg || [AATrim([arg stringByReplacingOccurrencesOfString:@"#" withString:@""]) length] != 8) v = AAAlpha(v, 0x40);
     return @[@[@"CARD", AARGB(v)]];
   }
-  BOOL fits = AAShortRun(text);
-  if ([name isEqual:@"GLITCH"]) return fits ? @[@[@"GLITCH"]] : nil;
-  if ([name isEqual:@"EMBOSS"]) return fits ? @[@[@"EMBOSS", AARGB(AACol(arg, 0xFF4C1D95))]] : nil;
+  if ([name isEqual:@"GLITCH"]) return fits ? AARun(@"GLITCH", nil, nil, 0, nil) : nil;
+  if ([name isEqual:@"EMBOSS"]) return fits ? AARun(@"EMBOSS", AARGB(AACol(arg, 0xFF4C1D95)), nil, 0, nil) : nil;
   if ([name isEqual:@"WAVY"] || [name isEqual:@"DOTTED"] || [name isEqual:@"DU"]) {
-    NSUInteger style = [name isEqual:@"DU"] ? NSUnderlineStyleDouble :
-        [name isEqual:@"DOTTED"] ? (NSUnderlineStyleSingle | NSUnderlinePatternDot) : (NSUnderlineStyleSingle | NSUnderlinePatternDashDot);
-    UIColor *c = AAColor(arg);
-    return @[@[@"ULINE", @[@(style), c ?: NSNull.null]]];
+    if (!fits) return @[@[@"U"]];
+    NSString *k = [name isEqual:@"WAVY"] ? @"WAVY" : [name isEqual:@"DOTTED"] ? @"DOTTED" : @"DOUBLE";
+    return AARun(k, AAColor(arg), nil, 0, nil);
   }
-  if ([name isEqual:@"BORDER"]) return @[@[@"BG", AARGB(AAAlpha(AACol(arg, 0xFF8B5CF6), 0x33))]];
-  if ([name isEqual:@"PILL"]) return @[@[@"BG", AARGB(AACol(arg, 0xFFEC4899))]];
-  if ([name isEqual:@"KBD"]) return fits ? @[@[@"FONT", @"mono"], @[@"BG", AARGB(0x40888888)]] : nil;
+  if ([name isEqual:@"BORDER"]) {
+    uint32_t c = AACol(arg, 0xFF8B5CF6);
+    return fits ? AARun(@"BORDER", AARGB(c), nil, 0, nil) : @[@[@"BG", AARGB(AAAlpha(c, 0x33))]];
+  }
+  if ([name isEqual:@"PILL"]) {
+    uint32_t c = AACol(arg, 0xFFEC4899);
+    return fits ? AARun(@"PILL", AARGB(c), nil, 0, nil) : @[@[@"BG", AARGB(c)]];
+  }
+  if ([name isEqual:@"KBD"]) return fits ? AARun(@"KBD", nil, nil, 0, nil) : nil;
+  if ([name isEqual:@"MIRROR"]) return fits ? AARun(@"MIRROR", nil, nil, 0, nil) : nil;
+  if ([name isEqual:@"FLIP"]) return fits ? AARun(@"FLIP", nil, nil, 0, nil) : nil;
+  if ([name isEqual:@"ROTATE"]) {
+    CGFloat v = 8;
+    if (arg) {
+      NSScanner *sc = [NSScanner scannerWithString:AATrim(arg)];
+      double d;
+      if ([sc scanDouble:&d] && sc.isAtEnd) v = d;
+    }
+    v = MAX(-30, MIN(30, v));
+    return fits ? AARun(@"ROTATE", nil, nil, v, nil) : nil;
+  }
   if ([name isEqual:@"SECRET"]) return @[@[@"SECRET"]];
-  if ([name isEqual:@"COPY"]) return @[@[@"ULINE", @[@(NSUnderlineStyleSingle | NSUnderlinePatternDot), NSNull.null]]];
+  if ([name isEqual:@"COPY"]) return @[@[@"COPY", text ?: @""]];
   if ([name isEqual:@"FADE"]) {
     uint32_t c = AACol(arg, 0xFF8B5CF6);
-    return @[@[@"GRAD", @[AARGB(c), AARGB(AAAlpha(c, 0x26))]]];
+    NSArray *cs = @[AARGB(c), AARGB(AAAlpha(c, 0x26))];
+    return fits ? AARun(@"GRUN", nil, cs, 0, nil) : @[@[@"GRAD", cs]];
   }
-  if ([name isEqual:@"MARKER"]) return @[@[@"BG", AARGB(AAAlpha(AACol(arg, 0xFFFDE047), 0x66))]];
-  if ([name isEqual:@"UL"]) return @[@[@"ULINE", @[@(NSUnderlineStyleThick), AARGB(AACol(arg, 0xFFEC4899))]]];
-  if ([name isEqual:@"CIRCLE"]) return fits ? @[@[@"BG", AARGB(AAAlpha(AACol(arg, 0xFFEF4444), 0x33))]] : nil;
-  if ([name isEqual:@"STAMP"]) return fits ? @[@[@"COLOR", AARGB(AACol(arg, 0xFFDC2626))], @[@"B"]] : nil;
-  if ([name isEqual:@"HOLLOW"]) { UIColor *c = AAColor(arg); return fits ? @[@[@"HOLLOW", c ?: NSNull.null]] : nil; }
-  if ([name isEqual:@"LONG"]) return fits ? @[@[@"LONG", AARGB(AACol(arg, 0x66000000))]] : nil;
-  if ([name isEqual:@"ALT"]) { NSArray *c = AAFxColors(arg ?: @"pink,violet"); return fits && c ? @[@[@"ALT", c]] : nil; }
-  if ([name isEqual:@"STRIPES"]) { NSArray *c = AAFxColors(arg ?: @"pink,violet"); return fits && c ? @[@[@"STRIPES", c]] : nil; }
+  if ([name isEqual:@"MARKER"]) {
+    uint32_t c = AACol(arg, 0xFFFDE047);
+    return fits ? AARun(@"MARKER", AARGB(c), nil, 0, nil) : @[@[@"BG", AARGB(AAAlpha(c, 0x66))]];
+  }
+  if ([name isEqual:@"UL"]) return fits ? AARun(@"UL", AARGB(AACol(arg, 0xFFEC4899)), nil, 0, nil) : @[@[@"U"]];
+  if ([name isEqual:@"CIRCLE"]) return fits ? AARun(@"CIRCLE", AARGB(AACol(arg, 0xFFEF4444)), nil, 0, nil) : nil;
+  if ([name isEqual:@"STAMP"]) return fits ? AARun(@"STAMP", AARGB(AACol(arg, 0xFFDC2626)), nil, 0, nil) : nil;
+  if ([name isEqual:@"HOLLOW"]) return fits ? AARun(@"HOLLOW", AAColor(arg), nil, 0, nil) : nil;
+  if ([name isEqual:@"LONG"]) return fits ? AARun(@"LONG", AARGB(AACol(arg, 0x66000000)), nil, 0, nil) : nil;
+  if ([name isEqual:@"WAVE"]) return fits ? AARun(@"WAVE", nil, nil, 0, nil) : nil;
+  if ([name isEqual:@"RUBY"]) return fits && arg ? AARun(@"RUBY", AARGB(0xFF9CA3AF), nil, 0, AATrim(arg)) : nil;
+  if ([name isEqual:@"ALT"] || [name isEqual:@"STRIPES"]) {
+    NSArray *c = AAFxColors(arg ?: @"pink,violet");
+    return fits && c ? AARun(name, nil, c, 0, nil) : nil;
+  }
   // line only
-  if ([name isEqual:@"BOX"]) return @[@[@"CARD", AARGB(AAAlpha(AACol(arg, 0xFF8B5CF6), 0x2E))]];
+  if ([name isEqual:@"BOX"]) return @[@[@"BOX", AARGB(AACol(arg, 0xFF8B5CF6))]];
   if ([name isEqual:@"BANNER"]) {
     uint32_t c = AACol(arg, 0xFF8B5CF6);
     uint32_t lum = (((c >> 16) & 0xFF) * 299 + ((c >> 8) & 0xFF) * 587 + (c & 0xFF) * 114) / 1000;
@@ -257,10 +290,14 @@ static NSArray<NSArray *> *AAFxSpans(NSString *name, NSString *arg, NSString *te
              @[@"COLOR", AARGB(lum > 160 ? 0xFF111827 : 0xFFFFFFFF)]];
   }
   if ([name isEqual:@"SMALL"]) return @[@[@"RSIZE", @0.8], @[@"COLOR", AARGB(0xFF9CA3AF)]];
-  if ([name isEqual:@"METAL"]) return @[@[fits ? @"VGRAD" : @"GRAD", AAMetal(arg)]];
+  if ([name isEqual:@"METAL"]) {
+    NSArray *c = AAMetal(arg);
+    return fits ? AARun(@"VGRAD", nil, c, 0, nil) : @[@[@"GRAD", c]];
+  }
   if ([name isEqual:@"VGRADIENT"]) {
     NSArray *c = AAFxColors(arg);
-    return c ? @[@[fits ? @"VGRAD" : @"GRAD", c]] : nil;
+    if (!c) return nil;
+    return fits ? AARun(@"VGRAD", nil, c, 0, nil) : @[@[@"GRAD", c]];
   }
   return nil;
 }
@@ -300,7 +337,9 @@ static NSArray<NSArray *> *AASpans(NSString *name, NSString *arg, NSString *text
   if ([name isEqual:@"GRADIENT"] || [name isEqual:@"RAINBOW"]) {
     NSString *a = [name isEqual:@"RAINBOW"] ? @"red,orange,yellow,green,sky,violet" : AAPreset(arg);
     NSArray *colors = AAColors(a, 6);
-    return colors.count < 2 ? nil : @[@[@"GRAD", colors]];
+    if (colors.count < 2) return nil;
+    // short single-line runs are drawn by themselves so the colors start and end on the words
+    return AAShortRun(text) ? AARun(@"GRUN", nil, colors, 0, nil) : @[@[@"GRAD", colors]];
   }
   // line only
   if ([name isEqual:@"R"]) return @[@[@"ALIGN", @(NSTextAlignmentRight)]];
@@ -471,7 +510,7 @@ static AAMarkText *AAGenerate(NSString *name, NSString *arg, BOOL hasText) {
     AAMarkText *t = AAText(hasText ? [line stringByAppendingString:@"\n"] : line);
     AAStyle(t, 0, line.length, @"ALIGN", @(NSTextAlignmentCenter));
     UIColor *c2 = a.count > 2 ? AAColor(a[2]) : nil;
-    if (c && c2) AAStyle(t, 0, line.length, @"GRAD", @[c, c2]);
+    if (c && c2) AAStyle(t, 0, line.length, @"RUN", @{@"k": @"GRUN", @"colors": @[c, c2], @"value": @0});
     else AAStyle(t, 0, line.length, @"COLOR", c ?: AARGB(0xFFA78BFA));
     return t;
   }
@@ -920,12 +959,6 @@ static NSInteger AAPrefix(NSString *s, NSInteger ls, NSInteger le, NSMutableArra
   for (NSArray *st in styles) {
     NSString *arg = st[1] == NSNull.null ? nil : st[1];
     AAAddSpans(marks, st[0], arg, text, cs, ce);
-    // Android draws a bar beside quotes; a colored bar glyph does the same here
-    if ([st[0] isEqual:@"QUOTE"]) {
-      AAMarkText *bar = AAText(@"\u258E ");
-      AAStyle(bar, 0, 1, @"COLOR", AAColor(arg ?: @"violet") ?: AARGB(0xFF8B5CF6));
-      AAEditAdd(edits, cs, cs, bar);
-    }
   }
   if (rp) AARoleplayLine(rp, cs, ce, edits, marks);
   if ([gen isEqual:@"CHAPTER"]) AAAdd(marks, cs, ce, NO, @[@[@"B"], @[@"RSIZE", @1.3], @[@"ALIGN", @(NSTextAlignmentCenter)]]);
