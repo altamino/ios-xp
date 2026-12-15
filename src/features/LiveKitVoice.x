@@ -137,11 +137,18 @@ static void AAHandleBridgeEvent(NSString *name, NSDictionary *info) {
     } else if ([name isEqualToString:@"remoteAudio"]) {
         SEL s = sel_registerName("rtcEngine:didAudioMuted:byUid:");
         if ([delegate respondsToSelector:s]) ((void (*)(id, SEL, id, BOOL, NSUInteger))objc_msgSend)(delegate, s, engine, [info[@"muted"] boolValue], AAUidForIdentity(identity));
-    } else if ([name isEqualToString:@"connection"]) {
-        if ([info[@"state"] containsString:@"reconnecting"]) {
-            SEL s = sel_registerName("rtcEngineConnectionDidInterrupted:");
-            if ([delegate respondsToSelector:s]) ((void (*)(id, SEL, id))objc_msgSend)(delegate, s, engine);
+    } else if ([name isEqualToString:@"interrupted"]) {
+        // LiveKit is reconnecting; the app waits for didRejoinChannel like with Agora
+        SEL s = sel_registerName("rtcEngineConnectionDidInterrupted:");
+        if (AACallJoined && [delegate respondsToSelector:s]) ((void (*)(id, SEL, id))objc_msgSend)(delegate, s, engine);
+    } else if ([name isEqualToString:@"rejoined"]) {
+        // without this the app keeps the call marked broken and later rejoins it as a listener
+        SEL s = sel_registerName("rtcEngine:didRejoinChannel:withUid:elapsed:");
+        if (AACallJoined && [delegate respondsToSelector:s]) {
+            ((void (*)(id, SEL, id, id, NSUInteger, NSInteger))objc_msgSend)(delegate, s, engine, AACallChannel, AACallUid, 0);
         }
+        AAApplyMicrophone();
+        AAStartVolumeTimer();
     } else if ([name isEqualToString:@"disconnected"]) {
         if (AACallJoined) {
             SEL s = sel_registerName("rtcEngineConnectionDidLost:");
@@ -240,9 +247,10 @@ static BOOL AAJoinWithLiveKit(id engine, NSString *token, NSString *channel, NSU
 }
 
 - (int)renewToken:(NSString *)token {
-    // LiveKit only needs the token to connect
-    if (AACallActive) return 0;
-    return %orig(token);
+    // LiveKit only needs a token to connect; keep it for reconnects
+    if (!AACallActive) return %orig(token);
+    if (AABridge && AAIsLiveKitToken(token)) AACall1(AABridge, sel_registerName("updateToken:"), token);
+    return 0;
 }
 
 - (int)enableAudioVolumeIndication:(NSInteger)interval smooth:(NSInteger)smooth report_vad:(BOOL)reportVad {

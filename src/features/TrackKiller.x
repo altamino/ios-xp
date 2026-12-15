@@ -59,6 +59,60 @@ static NSArray<NSString *> *trackersURLs;
 
 %end
 
+// Firebase's GoogleDataTransport can never upload (firebaselogging is blocked above), so it kept
+// every event on disk and retried forever: each upload attempt moved the whole backlog (15k files
+// after a few days) into a batch and back, burning about half a CPU core and heating the phone.
+// Drop the events instead and switch the uploader off.
+%group GoogleDataTransport
+
+%hook GDTCORTransport
+
+- (void)sendDataEvent:(id)event {
+}
+
+- (void)sendTelemetryEvent:(id)event {
+}
+
+- (void)sendDataEvent:(id)event onComplete:(void (^)(BOOL wasWritten, NSError *error))completion {
+    if (completion) completion(NO, nil);
+}
+
+- (void)sendTelemetryEvent:(id)event onComplete:(void (^)(BOOL wasWritten, NSError *error))completion {
+    if (completion) completion(NO, nil);
+}
+
+%end
+
+%hook GDTCORUploadCoordinator
+
+- (void)startTimer {
+}
+
+- (void)forceUploadForTarget:(NSInteger)target {
+}
+
+- (void)uploadTargets:(id)targets conditions:(NSInteger)conditions {
+}
+
+%end
+
+%end
+
+// remove the events GoogleDataTransport saved before this fix
+static void AARemoveGoogleEventBacklog(void) {
+    NSString *caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
+    NSString *support = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject;
+    NSFileManager *files = [NSFileManager defaultManager];
+    for (NSString *root in @[caches ?: @"", support ?: @""]) {
+        if (!root.length) continue;
+        NSString *storage = [root stringByAppendingPathComponent:@"google-sdks-events/GDTCORFlatFileStorage"];
+        for (NSString *name in @[@"gdt_event_data", @"gdt_batch_data"]) {
+            NSString *path = [storage stringByAppendingPathComponent:name];
+            if ([files fileExistsAtPath:path]) [files removeItemAtPath:path error:nil];
+        }
+    }
+}
+
 
 %ctor {
     blockedRequest = [NSURLRequest requestWithURL:[NSURL URLWithString:@"http://localhost"]];
@@ -77,6 +131,13 @@ static NSArray<NSString *> *trackersURLs;
         @"firebaselogging"
     ];
 
+
+    if (objc_getClass("GDTCORTransport") && objc_getClass("GDTCORUploadCoordinator")) {
+        %init(GoogleDataTransport);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC)), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            AARemoveGoogleEventBacklog();
+        });
+    }
 
     // Required to hook Swift classes with module prefixes (e.g., "Main.ClassName")
     %init(
