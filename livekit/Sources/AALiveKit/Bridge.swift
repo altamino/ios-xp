@@ -15,6 +15,10 @@ public final class AALiveKitBridge: NSObject, RoomDelegate, @unchecked Sendable 
     private var allRemoteMuted = false
     private var mutedIdentities = Set<String>()
     private var generation = 0
+    private var url = ""
+    private var token = ""
+    private var tokenRenewed = false  // the app sent a newer token (renewToken:) since connecting
+    private var retries = 0
 
     private func emit(_ name: String, _ info: [String: Any] = [:]) {
         let cb = onEvent
@@ -30,7 +34,21 @@ public final class AALiveKitBridge: NSObject, RoomDelegate, @unchecked Sendable 
 
     @objc public func connect(url: String, token: String) {
         generation += 1
-        let gen = generation
+        self.url = url
+        self.token = token
+        tokenRenewed = false
+        retries = 0
+        open(url: url, token: token, gen: generation)
+    }
+
+    /// The app got a fresh token for the call (Agora renewToken:). LiveKit only needs one to connect,
+    /// so keep it for the next reconnect.
+    @objc public func updateToken(_ token: String) {
+        self.token = token
+        tokenRenewed = true
+    }
+
+    private func open(url: String, token: String, gen: Int) {
         let old = room
         let r = Room(delegate: self)
         room = r
@@ -40,6 +58,7 @@ public final class AALiveKitBridge: NSObject, RoomDelegate, @unchecked Sendable 
             do {
                 try await r.connect(url: url, token: token, connectOptions: ConnectOptions(autoSubscribe: true))
                 guard gen == self.generation else { await r.disconnect(); return }
+                self.retries = 0
                 let ms = Int(Date().timeIntervalSince(started) * 1000)
                 let identity = r.localParticipant.identity?.stringValue ?? ""
                 let canPublish = r.localParticipant.permissions.canPublish
@@ -53,13 +72,45 @@ public final class AALiveKitBridge: NSObject, RoomDelegate, @unchecked Sendable 
             } catch {
                 guard gen == self.generation else { return }
                 self.log("LK connect failed: \(error)")
-                self.emit("error", ["message": "\(error)"])
+                if self.retries > 0 {
+                    // a reconnect after a dropped call failed: try again or give up
+                    self.reconnect(after: r, error: error as? LiveKitError)
+                } else {
+                    self.emit("error", ["message": "\(error)"])
+                }
             }
+        }
+    }
+
+    /// Agora keeps retrying when a call drops; LiveKit gives up, so reconnect here with the newest
+    /// token (the server refreshes it, and it carries the current speaker permission).
+    private func reconnect(after dead: Room, error: LiveKitError?) {
+        let fatal: [LiveKitErrorType] = [.duplicateIdentity, .participantRemoved, .roomDeleted, .cancelled]
+        if let type = error?.type, fatal.contains(type) {
+            log("LK call ended by the server (\(type)), not reconnecting")
+            emit("disconnected", ["error": "\(type)"])
+            return
+        }
+        guard retries < 4 else {
+            log("LK reconnect gave up")
+            emit("disconnected", ["error": error.map { "\($0)" } ?? ""])
+            return
+        }
+        retries += 1
+        let attempt = retries
+        let gen = generation
+        let token = tokenRenewed ? self.token : (dead.token ?? self.token)
+        Task {
+            try? await Task.sleep(nanoseconds: UInt64(attempt) * 1_000_000_000)
+            guard gen == self.generation, self.room === dead else { return }
+            self.log("LK reconnecting (attempt \(attempt))")
+            self.open(url: self.url, token: token, gen: gen)
         }
     }
 
     @objc public func disconnect() {
         generation += 1
+        retries = 0
         let r = room
         room = nil
         Task { await r?.disconnect() }
@@ -160,11 +211,24 @@ public final class AALiveKitBridge: NSObject, RoomDelegate, @unchecked Sendable 
         emit("connection", ["state": "\(connectionState)"])
     }
 
+    public func room(_ room: Room, didStartReconnectWithMode reconnectMode: ReconnectMode) {
+        guard room === self.room else { return }
+        log("LK reconnecting (\(reconnectMode))")
+        emit("interrupted")
+    }
+
+    public func room(_ room: Room, didCompleteReconnectWithMode reconnectMode: ReconnectMode) {
+        guard room === self.room else { return }
+        log("LK reconnected (\(reconnectMode))")
+        emit("rejoined")
+        Task { await applyMic() }
+    }
+
     public func room(_ room: Room, didDisconnectWithError error: LiveKitError?) {
         guard room === self.room else { return }
-        let message = error.map { "\($0)" } ?? ""
-        log("LK disconnected \(message)")
-        emit("disconnected", ["error": message])
+        log("LK disconnected \(error.map { "\($0)" } ?? "")")
+        emit("interrupted")
+        reconnect(after: room, error: error)
     }
 
     public func room(_ room: Room, participant: LocalParticipant, didUpdatePermissions permissions: ParticipantPermissions) {
