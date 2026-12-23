@@ -2,15 +2,21 @@
 #import "AAChatUI.h"
 #import <objc/runtime.h>
 
+@interface NDCUserProfileBioPreviewView : UIView
+- (UILabel *)titleLabel;
+- (UIView *)topLineView;
+@end
+
 @interface NDCUserCoverPage : UIView
 - (UIView *)avatarButton;
-- (UIView *)userNicktitleLabel;
-- (CGRect)navigationBarFrame;
+- (NDCUserProfileBioPreviewView *)bioPreviewView;
+- (BOOL)shouldShowUserBioPreview;
 @end
 
 @interface NDCUserProfileViewController : UIViewController
 - (id<AAUserRef>)user;
 - (NDCUserCoverPage *)userCoverPage;
+- (void)updateCoverPageHeight;
 @end
 
 @protocol AAHeaderModel <NSObject>
@@ -19,12 +25,16 @@
 
 @interface NDCGlobalUserProfileHeaderView : UIView
 - (UIView *)avatarButton;
+- (UIStackView *)bottomStackView;
+- (UIView *)emptyBioButton;
+- (UIView *)bioTextView;
 - (id<AAHeaderModel>)dtk_viewModel;
 @end
 
 @interface NDCAbstractGlobalUserProfileViewController : UIViewController
 - (NDCGlobalUserProfileHeaderView *)userProfileHeaderView;
 - (id<AAHeaderModel>)userProfileHeaderViewModel;
+- (void)globalUserProfileHeaderViewDidInvalidCurrentHeight:(NDCGlobalUserProfileHeaderView *)header;
 @end
 
 @interface NDCMiniProfileViewController : UIViewController
@@ -39,15 +49,29 @@
 static char AAHeaderKey;
 
 @interface AAHeaderState : NSObject
-@property(nonatomic,copy) NSString *uid, *musicKey;
+@property(nonatomic,copy) NSString *uid;
 @property(nonatomic) NSInteger scope;
-@property(nonatomic,copy) NSDictionary *music, *note;
-@property(nonatomic) BOOL musicLoaded, loadingMusic, noteOverride;
-@property(nonatomic,strong) UIView *bubble, *pill, *style;
+@property(nonatomic) BOOL mine, noteOverride;
+@property(nonatomic,copy) NSDictionary *note;
+@property(nonatomic,strong) UIView *bubble;
 @end
 @implementation AAHeaderState
+- (instancetype)init {
+  if ((self = [super init]))
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(noteSaved:) name:AANoteSaved object:nil];
+  return self;
+}
+- (void)noteSaved:(NSNotification *)saved {
+  if (!self.mine || [saved.userInfo[@"scope"] integerValue] != self.scope) return;
+  self.noteOverride = YES;
+  self.note = saved.userInfo[@"note"];
+  UIView *host = self.bubble.superview;
+  [self.bubble removeFromSuperview]; self.bubble = nil;
+  [host setNeedsLayout];
+}
 - (void)dealloc {
-  [_bubble removeFromSuperview]; [_pill removeFromSuperview]; [_style removeFromSuperview];
+  [NSNotificationCenter.defaultCenter removeObserver:self];
+  [_bubble removeFromSuperview];
 }
 @end
 
@@ -94,13 +118,7 @@ static char AAHeaderKey;
   AAHeaderState *state = objc_getAssociatedObject(owner, &AAHeaderKey);
   if (!owner || !state) return;
   __weak UIViewController *weakOwner = owner;
-  AAOpenNoteEditor(owner, state.scope, ^(NSDictionary *note) {
-    AAHeaderState *current = objc_getAssociatedObject(weakOwner, &AAHeaderKey);
-    current.noteOverride = YES;
-    current.note = note;
-    [current.bubble removeFromSuperview]; current.bubble = nil;
-    [weakOwner.view setNeedsLayout];
-  });
+  AAOpenNoteEditor(owner, state.scope, ^(NSDictionary *note) { [weakOwner.view setNeedsLayout]; });
 }
 - (void)setHighlighted:(BOOL)highlighted {
   [super setHighlighted:highlighted];
@@ -120,31 +138,6 @@ static BOOL AANoteLive(NSDictionary *note) {
   return !date || date.timeIntervalSinceNow > 0;
 }
 
-@interface AAStyleButton : UIButton
-@property(nonatomic,copy) void (^tap)(void);
-@end
-@implementation AAStyleButton
-+ (instancetype)make {
-  AAStyleButton *button = [self buttonWithType:UIButtonTypeSystem];
-  UIVisualEffectView *glass = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterialDark]];
-  glass.userInteractionEnabled = NO;
-  glass.frame = CGRectMake(0, 0, 84, 34);
-  glass.layer.cornerRadius = 17; glass.clipsToBounds = YES;
-  [button addSubview:glass];
-  [button setImage:[UIImage systemImageNamed:@"sparkles"] forState:UIControlStateNormal];
-  [button setTitle:AAT(@" Style", @" Стиль") forState:UIControlStateNormal];
-  button.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
-  button.tintColor = UIColor.whiteColor;
-  button.frame = CGRectMake(0, 0, 84, 34);
-  [button bringSubviewToFront:button.imageView];
-  [button bringSubviewToFront:button.titleLabel];
-  button.accessibilityLabel = AAT(@"Profile style", @"Стиль профиля");
-  [button addTarget:button action:@selector(run) forControlEvents:UIControlEventTouchUpInside];
-  return button;
-}
-- (void)run { AAHaptic(AAHapticLight); if (self.tap) self.tap(); }
-@end
-
 static AAHeaderState *AAHeader(UIViewController *owner, NSString *uid, NSInteger scope) {
   AAHeaderState *state = objc_getAssociatedObject(owner, &AAHeaderKey);
   if (!state || ![state.uid isEqual:uid] || state.scope != scope) {
@@ -155,21 +148,13 @@ static AAHeaderState *AAHeader(UIViewController *owner, NSString *uid, NSInteger
   return state;
 }
 
-// Refetch music each time the profile shows, so changes made in Profile Studio appear.
-static void AAHeaderRefresh(UIViewController *owner) {
-  AAHeaderState *state = objc_getAssociatedObject(owner, &AAHeaderKey);
-  if (!state.loadingMusic) state.musicLoaded = NO;
-}
-
-// navMid: vertical center of the navigation bar in host coordinates.
-static void AADecorateHeader(UIViewController *owner, UIView *host, UIView *avatar, id<AAUserRef> user,
-                             NSInteger scope, CGFloat navMid) {
+static void AADecorateHeader(UIViewController *owner, UIView *host, UIView *avatar, id<AAUserRef> user, NSInteger scope) {
   NSString *uid = AAStr([(id)user respondsToSelector:@selector(userID)] ? user.userID : nil);
   if (!uid.length || !host.window || CGRectIsEmpty(host.bounds)) return;
   AAHeaderState *state = AAHeader(owner, uid, scope);
   NSDictionary *ext = AAUserExt(user);
   BOOL mine = [uid isEqual:AACurrentUserID()];
-  __weak UIViewController *weakOwner = owner;
+  state.mine = mine;
 
   NSDictionary *effect = AADict(ext[@"altaminoProfileEffect"]);
   if (effect.count && owner.viewIfLoaded.window && !owner.presentedViewController)
@@ -198,76 +183,79 @@ static void AADecorateHeader(UIViewController *owner, UIView *host, UIView *avat
       [host bringSubviewToFront:state.bubble];
     }
   }
-
-  if (!state.musicLoaded && !state.loadingMusic) {
-    id<AABuilder> builder = AAProfileBuilder(scope);
-    if (builder) {
-      state.loadingMusic = YES;
-      NSString *path = [NSString stringWithFormat:@"user-profile/%@/music", uid];
-      __weak AAHeaderState *weakState = state;
-      AARequestJSON([builder GET:path query:nil], ^(NSDictionary *result) {
-        AAHeaderState *loaded = weakState;
-        loaded.loadingMusic = NO;
-        loaded.musicLoaded = YES;
-        loaded.music = AADict(result[@"music"]);
-        UIViewController *again = weakOwner;
-        [again.view setNeedsLayout];
-      });
-    }
-  }
-  NSString *musicKey = AAStr(state.music[@"url"]);
-  if (![state.musicKey isEqual:musicKey]) {
-    [state.pill removeFromSuperview];
-    state.pill = AAMusicPill(state.music);
-    state.musicKey = musicKey;
-    if (state.pill) [host addSubview:state.pill];
-  }
-  CGFloat right = host.bounds.size.width - 12;
-  if (state.pill) {
-    // Sit in the free space right of the avatar; fall back under the nav bar when that is too narrow.
-    CGRect face = avatar.window ? [avatar convertRect:avatar.bounds toView:host] : CGRectZero;
-    CGFloat left = CGRectGetMaxX(face) + 12, room = right - left;
-    if (!CGRectIsEmpty(face) && room >= 118)
-      state.pill.frame = CGRectMake(left, CGRectGetMidY(face) - 20, MIN(200, room), 40);
-    else
-      state.pill.frame = CGRectMake(right - 200, navMid + 30, 200, 40);
-    [host bringSubviewToFront:state.pill];
-  }
-
-  if (mine && !state.style) {
-    AAStyleButton *style = [AAStyleButton make];
-    style.tap = ^{ AAOpenProfileStudio(weakOwner, scope); };
-    state.style = style;
-    [host addSubview:style];
-  }
-  if (state.style) {
-    // Mirror the music pill: left of the avatar, below the navigation bar (which takes all taps above it).
-    CGRect face = avatar.window ? [avatar convertRect:avatar.bounds toView:host] : CGRectZero;
-    CGFloat x = CGRectGetMinX(face) - 12 - 84;
-    if (!CGRectIsEmpty(face) && x >= 10)
-      state.style.frame = CGRectMake(x, CGRectGetMidY(face) - 17, 84, 34);
-    else
-      state.style.frame = CGRectMake(12, navMid + 33, 84, 34);
-    [host bringSubviewToFront:state.style];
-  }
 }
 
+#pragma mark - music section
 
+static char AASectionKey;
+
+static AAMusicSection *AASectionOn(UIView *anchor) { return objc_getAssociatedObject(anchor, &AASectionKey); }
+static AAMusicSection *AAMakeSection(UIView *anchor, CGFloat inset, void (^onResize)(void)) {
+  AAMusicSection *section = [[AAMusicSection alloc] initWithFrame:CGRectZero];
+  section.inset = inset;
+  section.onResize = onResize;
+  objc_setAssociatedObject(anchor, &AASectionKey, section, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+  return section;
+}
+static void AAFillSection(AAMusicSection *section, id<AAUserRef> user, NSInteger scope) {
+  NSString *uid = AAStr([(id)user respondsToSelector:@selector(userID)] ? user.userID : nil);
+  if (uid.length) [section showUser:uid scope:scope mine:[uid isEqual:AACurrentUserID()]];
+}
+
+// The cover page asks the bio for its height and pins it to the bottom edge. The bio
+// reports room for the music as well, and the cover then hands the top part to it.
+%hook NDCUserProfileBioPreviewView
+- (CGSize)sizeThatFits:(CGSize)size {
+  CGSize fit = %orig;
+  fit.height += AASectionOn(self).height;
+  return fit;
+}
+%end
+
+%hook NDCUserCoverPage
+- (void)layoutSubviews {
+  %orig;
+  NDCUserProfileBioPreviewView *bio = self.bioPreviewView;
+  AAMusicSection *section = AASectionOn(bio);
+  if (!section) return;
+  CGRect frame = bio.frame;
+  CGFloat height = section.height;
+  BOOL shown = height > 0 && self.shouldShowUserBioPreview && !bio.hidden && frame.size.height > height;
+  section.hidden = !shown;
+  if (!shown) return;
+  section.frame = CGRectMake(frame.origin.x, frame.origin.y, frame.size.width, height);
+  bio.frame = CGRectMake(frame.origin.x, frame.origin.y + height, frame.size.width, frame.size.height - height);
+}
+%end
 
 static void AACommunityHeader(NDCUserProfileViewController *controller) {
   NDCUserCoverPage *cover = controller.userCoverPage;
   id<AAUserRef> user = controller.user;
   if (!cover || !user) return;
-  CGRect nav = cover.navigationBarFrame;
-  CGFloat mid = CGRectGetHeight(nav) > 0 ? CGRectGetMidY(nav) : cover.safeAreaInsets.top + 22;
-  AADecorateHeader(controller, cover, cover.avatarButton, user, MAX(0, user.ndcID), mid);
+  NSInteger scope = MAX(0, user.ndcID);
+  AADecorateHeader(controller, cover, cover.avatarButton, user, scope);
+  NDCUserProfileBioPreviewView *bio = cover.bioPreviewView;
+  if (!bio) return;
+  AAMusicSection *section = AASectionOn(bio);
+  if (!section) {
+    __weak NDCUserProfileViewController *weakController = controller;
+    section = AAMakeSection(bio, 12, ^{
+      [weakController updateCoverPageHeight];
+      [weakController.userCoverPage setNeedsLayout];
+    });
+    section.hidden = YES;
+    [cover addSubview:section];
+  }
+  section.backgroundColor = bio.backgroundColor;
+  [section matchHeading:bio.titleLabel band:bio.topLineView];
+  AAFillSection(section, user, scope);
 }
 
 %hook NDCUserProfileViewController
 - (void)viewDidAppear:(BOOL)animated {
   %orig;
-  AAHeaderRefresh(self);
   AACommunityHeader(self);
+  [AASectionOn(self.userCoverPage.bioPreviewView) reload];
 }
 - (void)viewDidLayoutSubviews {
   %orig;
@@ -283,14 +271,38 @@ static void AAGlobalHeader(NDCAbstractGlobalUserProfileViewController *controlle
   NDCGlobalUserProfileHeaderView *header = controller.userProfileHeaderView;
   id<AAUserRef> user = controller.userProfileHeaderViewModel.user ?: header.dtk_viewModel.user;
   if (!header || !user) return;
-  AADecorateHeader(controller, controller.view, header.avatarButton, user, 0, controller.view.safeAreaInsets.top + 22);
+  AADecorateHeader(controller, controller.view, header.avatarButton, user, 0);
+  UIStackView *stack = header.bottomStackView;
+  if (![stack isKindOfClass:UIStackView.class]) return;
+  AAMusicSection *section = AASectionOn(stack);
+  if (!section) {
+    __weak NDCAbstractGlobalUserProfileViewController *weakController = controller;
+    __block __weak AAMusicSection *weakSection = nil;
+    __block __weak NSLayoutConstraint *weakHeight = nil;
+    section = AAMakeSection(stack, 0, ^{
+      weakHeight.constant = weakSection.height;
+      weakSection.hidden = weakSection.height <= 0;
+      [weakController globalUserProfileHeaderViewDidInvalidCurrentHeight:weakController.userProfileHeaderView];
+    });
+    weakSection = section;
+    section.ink = UIColor.whiteColor;
+    section.hidden = YES;
+    NSUInteger bio = MIN([stack.arrangedSubviews indexOfObject:header.emptyBioButton], [stack.arrangedSubviews indexOfObject:header.bioTextView]);
+    [stack insertArrangedSubview:section atIndex:MIN(bio, stack.arrangedSubviews.count)];
+    NSLayoutConstraint *height = [section.heightAnchor constraintEqualToConstant:0];
+    NSLayoutConstraint *width = [section.widthAnchor constraintEqualToAnchor:stack.widthAnchor];
+    height.priority = width.priority = UILayoutPriorityRequired - 1;
+    [NSLayoutConstraint activateConstraints:@[height, width]];
+    weakHeight = height;
+  }
+  AAFillSection(section, user, 0);
 }
 
 %hook NDCAbstractGlobalUserProfileViewController
 - (void)viewDidAppear:(BOOL)animated {
   %orig;
-  AAHeaderRefresh(self);
   AAGlobalHeader(self);
+  [AASectionOn(self.userProfileHeaderView.bottomStackView) reload];
 }
 - (void)viewDidLayoutSubviews {
   %orig;
