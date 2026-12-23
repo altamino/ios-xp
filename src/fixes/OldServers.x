@@ -20,13 +20,20 @@ static BOOL AAIsOldHost(NSString *host) {
     return NO;
 }
 
+// Usage reports to Mixpanel go to the original company's account. Failed reports are
+// kept and sent again, so each one gets the answer that means "received" instead.
+static BOOL AAIsUsageReport(NSString *host) {
+    host = host.lowercaseString;
+    return [host isEqualToString:@"mixpanel.com"] || [host hasSuffix:@".mixpanel.com"];
+}
+
 @interface AAOldServerBlock : NSURLProtocol
 @end
 
 @implementation AAOldServerBlock
 
 + (BOOL)canInitWithRequest:(NSURLRequest *)request {
-    return AAIsOldHost(request.URL.host);
+    return AAIsOldHost(request.URL.host) || AAIsUsageReport(request.URL.host);
 }
 
 + (NSURLRequest *)canonicalRequestForRequest:(NSURLRequest *)request {
@@ -34,6 +41,13 @@ static BOOL AAIsOldHost(NSString *host) {
 }
 
 - (void)startLoading {
+    if (AAIsUsageReport(self.request.URL.host)) {
+        NSHTTPURLResponse *response = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:200 HTTPVersion:@"HTTP/1.1" headerFields:@{@"Content-Type": @"text/plain"}];
+        [self.client URLProtocol:self didReceiveResponse:response cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+        [self.client URLProtocol:self didLoadData:[@"1" dataUsingEncoding:NSUTF8StringEncoding]];
+        [self.client URLProtocolDidFinishLoading:self];
+        return;
+    }
     NSLog(@"[aa-xp] refused a request to %@", self.request.URL.host);
     [self.client URLProtocol:self didFailWithError:[NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorCannotFindHost userInfo:nil]];
 }
