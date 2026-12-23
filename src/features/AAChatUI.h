@@ -32,6 +32,7 @@
 - (UIView *)avatarButton;
 - (UIView *)bubbleBox;
 - (UIView *)imageButton;
+- (UIView *)bubbleOutlineView;
 @end
 
 typedef NDCChatMessageListViewController AAChat;

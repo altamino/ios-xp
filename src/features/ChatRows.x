@@ -6,6 +6,18 @@ static const NSTimeInterval AAHoldTime = 0.3;
 
 @protocol AAItem <NSObject>
 - (NDCChatMessage *)message;
+- (BOOL)showsTimeStamp;
+- (BOOL)showNickname;
+- (UIEdgeInsets)imageInsets;
+- (UIEdgeInsets)bubbleInsetsFromCellForWidth:(CGFloat)width;
+@end
+
+@interface NDCChatMessage (AATime)
+- (NSDate *)createdTime;
+@end
+
+@interface NDCChatMessageTimeView : UIView
++ (CGFloat)heightForDate:(NSDate *)date withWidth:(CGFloat)width;
 @end
 
 @interface NDCChatMessageBubbleGenericTableCell : NDCChatMessageBaseTableCell
@@ -48,7 +60,6 @@ static BOOL AALive(NDCChatMessage *m) {
 }
 NSArray *AACurrentReactions(NDCChatMessage *m) { return objc_getAssociatedObject(m,&AAReactionKey); }
 static NSArray *AAGroup(NDCChatMessage *m) { return objc_getAssociatedObject(m,&AAGroupKey); }
-static CGFloat AAOverhead = 44;
 
 // Android ChatAlbums layout: rows of up to three, 2 pt gaps, tile height clamped to 92–184.
 static NSArray<NSValue *> *AAAlbumFrames(NSUInteger count, CGFloat width, CGFloat *height) {
@@ -80,12 +91,31 @@ static CGFloat AAAlbumHeight(NSUInteger count) {
   return height + 22;
 }
 
-static CGFloat AAHeight(id<AAItem> item,CGFloat original) {
+// The time above a message, when the app shows one there.
+static CGFloat AATimeHeight(id<AAItem> item, CGFloat width) {
+  if (![item respondsToSelector:@selector(showsTimeStamp)] || !item.showsTimeStamp) return 0;
+  return [%c(NDCChatMessageTimeView) heightForDate:item.message.createdTime withWidth:width];
+}
+
+// What the app keeps free around the picture or bubble: time, name and margins.
+static CGFloat AAAround(id<AAItem> item, CGFloat width) {
+  if ([item respondsToSelector:@selector(bubbleInsetsFromCellForWidth:)]) {
+    UIEdgeInsets insets = [item bubbleInsetsFromCellForWidth:width];
+    return insets.top + insets.bottom;
+  }
+  UIEdgeInsets insets = [item respondsToSelector:@selector(imageInsets)] ? item.imageInsets : UIEdgeInsetsMake(8,0,8,0);
+  CGFloat name = [item respondsToSelector:@selector(showNickname)] && item.showNickname ? 15 : 0;
+  return AATimeHeight(item,width) + name + insets.top + insets.bottom;
+}
+
+static CGFloat AAHeight(UITableView *table, id<AAItem> item, CGFloat original) {
   if (![item respondsToSelector:@selector(message)]) return original;
   NDCChatMessage *m = item.message;
   NSArray *album = AAGroup(m);
-  if (album && !album.count) return 0.01;
-  if (album.count) original = AAAlbumHeight(album.count) + AAOverhead;
+  CGFloat width = table.bounds.size.width;
+  // The time is outside the content view, so it stays when the rest of the row is hidden.
+  if (album && !album.count) return MAX(0.01,AATimeHeight(item,width));
+  if (album.count) original = ceil(AAAlbumHeight(album.count) + AAAround(item,width));
   return original + (AACurrentReactions(m).count ? 36 : 0);
 }
 
@@ -284,15 +314,24 @@ void AASelect(AAChat *chat,NDCChatMessage *m) {
 @interface AARowDecoration : NSObject
 @property(nonatomic,copy) NSArray *signature;
 @property(nonatomic,strong) NSMutableArray<UIView *> *views;
-@property(nonatomic,weak) UIView *hiddenBubble;
+@property(nonatomic,strong) NSHashTable<UIView *> *covered;
 @property(nonatomic) CGRect focus;
 @end
 @implementation AARowDecoration
-- (void)dealloc {
-  for (UIView *view in _views) [view removeFromSuperview];
-  _hiddenBubble.alpha = 1;
+- (void)clear {
+  for (UIView *view in self.views) [view removeFromSuperview];
+  for (UIView *view in self.covered) view.alpha = 1;
+  self.views = nil;
+  self.covered = nil;
 }
 @end
+
+// The old decoration can outlive this call, so it is undone here and not when it goes away:
+// otherwise it brings the native picture back after the new one has hidden it.
+static void AASetRow(UIView *cell, AARowDecoration *row) {
+  [(AARowDecoration *)objc_getAssociatedObject(cell,&AAControlsKey) clear];
+  objc_setAssociatedObject(cell,&AAControlsKey,row,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
 
 CGRect AAFocusRect(AACell *cell) {
   AARowDecoration *row = objc_getAssociatedObject(cell,&AAControlsKey);
@@ -358,9 +397,14 @@ static CGRect AAAlbum(AAChat *chat, AACell *cell, NSArray *tiles, UIView *parent
   UILabel *caption = [UILabel new];
   caption.text = [NSString stringWithFormat:AAT(@"Album · %lu",@"Альбом · %lu"),(unsigned long)tiles.count];
   caption.font = [UIFont systemFontOfSize:11 weight:UIFontWeightMedium];
-  caption.textColor = UIColor.secondaryLabelColor;
-  caption.textAlignment = mine ? NSTextAlignmentRight : NSTextAlignmentLeft;
-  AAAdd(row,parent,caption,CGRectMake(x+6,CGRectGetMaxY(frame)+4,width-12,16));
+  // Chats can have any wallpaper, so the text brings its own background.
+  caption.textColor = UIColor.whiteColor;
+  caption.backgroundColor = [UIColor colorWithWhite:0 alpha:0.45];
+  caption.textAlignment = NSTextAlignmentCenter;
+  caption.layer.cornerRadius = 8;
+  caption.clipsToBounds = YES;
+  CGFloat label = ceil([caption sizeThatFits:CGSizeMake(CGFLOAT_MAX,16)].width) + 14;
+  AAAdd(row,parent,caption,CGRectMake(mine ? CGRectGetMaxX(frame)-label : x,CGRectGetMaxY(frame)+4,label,16));
   __weak AAChat *weakChat = chat;
   NSArray *gallery = [tiles copy];
   [tiles enumerateObjectsUsingBlock:^(NSDictionary *tile,NSUInteger index,BOOL *stop) {
@@ -411,8 +455,10 @@ static void AADecorate(AACell *cell) {
   NDCChatMessage *m = cell.message;
   AARowDecoration *old = objc_getAssociatedObject(cell,&AAControlsKey);
   if (!chat || !AALive(m) || ![m.threadID isEqual:chat.dataSource.threadID]) {
-    if (old) cell.contentView.hidden = NO;
-    if (old) objc_setAssociatedObject(cell,&AAControlsKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (old) {
+      cell.contentView.hidden = NO;
+      AASetRow(cell,nil);
+    }
     return;
   }
   AAThreadUI *state = AAState(chat);
@@ -432,7 +478,7 @@ static void AADecorate(AACell *cell) {
   AARowDecoration *row = [AARowDecoration new];
   row.signature = signature;
   row.views = [NSMutableArray array];
-  objc_setAssociatedObject(cell,&AAControlsKey,row,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+  AASetRow(cell,row);
   __weak AAChat *weakChat = chat;
   if (collapsed) {
     host.hidden = YES;
@@ -453,15 +499,13 @@ static void AADecorate(AACell *cell) {
   BOOL mine = [chat.dataSource.context.session.userID isEqual:m.userID];
   row.focus = rect;
   if (album.count) {
-    // Keep the native space above the bubble (name, avatar) and a small bottom margin.
-    CGFloat overhead = MIN(90,MAX(20,rect.origin.y + 12));
-    if (fabs(overhead - AAOverhead) > 1) {
-      AAOverhead = overhead;
-      dispatch_async(dispatch_get_main_queue(), ^{ AAResize(weakChat); });
-    }
     row.focus = AAAlbum(chat,cell,album,host,rect,mine,row);
-    bubble.alpha = 0;
-    row.hiddenBubble = bubble;
+    // The album takes the place of the native picture and its outline.
+    row.covered = [NSHashTable weakObjectsHashTable];
+    if (bubble) [row.covered addObject:bubble];
+    UIView *outline = [cell respondsToSelector:@selector(bubbleOutlineView)] ? cell.bubbleOutlineView : nil;
+    if (outline) [row.covered addObject:outline];
+    for (UIView *view in row.covered) view.alpha = 0;
   } else if (AAIsViewOnce(m)) {
     UIButton *open = [AAChatButton button:@"" action:^{ AAOpenOnce(weakChat,m); }];
     open.accessibilityLabel = AAT(@"Tap to view once",@"Открыть один раз");
@@ -593,7 +637,7 @@ static void AAQuickHold(UIView *view, NSInteger depth) {
 }
 - (void)prepareForReuse {
   if (objc_getAssociatedObject(self,&AAControlsKey)) {
-    objc_setAssociatedObject(self,&AAControlsKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    AASetRow(self,nil);
     self.contentView.hidden = NO;
   }
   %orig;
@@ -603,7 +647,7 @@ static void AAQuickHold(UIView *view, NSInteger depth) {
 %hook NDCChatMessageBubbleGenericTableCell
 + (CGFloat)tableView:(UITableView *)table rowHeightForObject:(id)item {
   CGFloat height = %orig;
-  return AAHeight(item,height);
+  return AAHeight(table,item,height);
 }
 - (void)layoutSubviews {
   %orig;
@@ -614,7 +658,7 @@ static void AAQuickHold(UIView *view, NSInteger depth) {
 %hook NDCChatMessageMediaBaseTableCell
 + (CGFloat)tableView:(UITableView *)table rowHeightForObject:(id)item {
   CGFloat height = %orig;
-  return AAHeight(item,height);
+  return AAHeight(table,item,height);
 }
 - (void)layoutSubviews {
   %orig;
