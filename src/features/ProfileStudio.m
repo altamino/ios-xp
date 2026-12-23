@@ -143,6 +143,69 @@ static UIImageView *AAPlateSymbol(NSString *symbol) {
   return view;
 }
 
+#pragma mark - row
+
+// A choice with an icon, a title and a line below it; rows sit together on one card.
+@interface AAChoiceRow : UIControl
+@property(nonatomic,copy) AAAction action;
+@end
+
+@implementation AAChoiceRow
+- (instancetype)initWithTitle:(NSString *)title detail:(NSString *)detail icon:(UIView *)icon selected:(BOOL)selected opens:(BOOL)opens action:(AAAction)action {
+  if ((self = [super initWithFrame:CGRectZero])) {
+    _action = [action copy];
+    UILabel *name = [UILabel new];
+    name.text = title;
+    name.font = [UIFont systemFontOfSize:16];
+    name.textColor = UIColor.labelColor;
+    UILabel *line = [UILabel new];
+    line.text = detail;
+    line.font = [UIFont systemFontOfSize:13];
+    line.textColor = UIColor.secondaryLabelColor;
+    line.numberOfLines = 0;
+    line.hidden = !detail.length;
+    UIStackView *text = [[UIStackView alloc] initWithArrangedSubviews:@[name, line]];
+    text.axis = UILayoutConstraintAxisVertical;
+    text.spacing = 2;
+    UIImageView *mark = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:selected ? @"checkmark" : @"chevron.forward"
+        withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:selected ? 16 : 13 weight:UIImageSymbolWeightSemibold]]];
+    mark.tintColor = selected ? UIColor.systemBlueColor : UIColor.tertiaryLabelColor;
+    mark.contentMode = UIViewContentModeCenter;
+    mark.hidden = !selected && !opens;
+    [mark setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [mark setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    UIView *slot = [UIView new];
+    icon.translatesAutoresizingMaskIntoConstraints = NO;
+    [slot addSubview:icon];
+    UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[slot, text, mark]];
+    row.spacing = 12;
+    row.alignment = UIStackViewAlignmentCenter;
+    row.userInteractionEnabled = NO;
+    row.translatesAutoresizingMaskIntoConstraints = NO;
+    [self addSubview:row];
+    [NSLayoutConstraint activateConstraints:@[
+      [slot.widthAnchor constraintEqualToConstant:32], [slot.heightAnchor constraintEqualToConstant:32],
+      [icon.centerXAnchor constraintEqualToAnchor:slot.centerXAnchor], [icon.centerYAnchor constraintEqualToAnchor:slot.centerYAnchor],
+      [icon.widthAnchor constraintEqualToConstant:28], [icon.heightAnchor constraintEqualToConstant:28],
+      [row.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:14],
+      [row.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-14],
+      [row.topAnchor constraintEqualToAnchor:self.topAnchor constant:10],
+      [row.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-10],
+      [self.heightAnchor constraintGreaterThanOrEqualToConstant:56]]];
+    self.isAccessibilityElement = YES;
+    self.accessibilityLabel = detail.length ? [NSString stringWithFormat:@"%@, %@", title, detail] : title;
+    self.accessibilityTraits = UIAccessibilityTraitButton | (selected ? UIAccessibilityTraitSelected : 0);
+    [self addTarget:self action:@selector(run) forControlEvents:UIControlEventTouchUpInside];
+  }
+  return self;
+}
+- (void)setHighlighted:(BOOL)highlighted {
+  [super setHighlighted:highlighted];
+  self.backgroundColor = highlighted ? UIColor.tertiarySystemFillColor : UIColor.clearColor;
+}
+- (void)run { AAHaptic(AAHapticSelection); if (self.action) self.action(); }
+@end
+
 #pragma mark - studio
 
 // One page of the profile style: a preview on top and the choices under it.
@@ -152,7 +215,9 @@ static UIImageView *AAPlateSymbol(NSString *symbol) {
 @property(nonatomic,copy) NSString *uid;
 @property(nonatomic,copy) NSDictionary *cosmetics, *badgeState, *card;
 @property(nonatomic,copy) NSArray *cardPresets;
-@property(nonatomic) BOOL cardCustom, loaded;
+@property(nonatomic) BOOL cardCustom, loaded, busy;
+@property(nonatomic) NSInteger badgeTab;
+@property(nonatomic,strong) UIView *badge;
 @property(nonatomic,copy) NSString *colorMode, *effectMode, *savedColorMode, *savedEffectMode;
 @property(nonatomic,copy) NSArray *colors, *savedColors;
 @property(nonatomic,copy) NSDictionary *effect, *savedEffect;
@@ -279,6 +344,7 @@ API_AVAILABLE(ios(14.0))
 }
 
 - (void)setBusy:(BOOL)busy {
+  _busy = busy;
   busy ? [self.spinner startAnimating] : [self.spinner stopAnimating];
   self.navigationItem.rightBarButtonItem = busy ? [[UIBarButtonItem alloc] initWithCustomView:self.spinner] : nil;
 }
@@ -296,6 +362,7 @@ API_AVAILABLE(ios(14.0))
   self.avatar.frame = CGRectMake(stage / 2 - 42, 16, 84, 84);
   self.name.frame = CGRectMake(16, 108, stage - 32, 26);
   self.status.frame = CGRectMake(16, 138, stage - 32, 18);
+  [self placeBadge];
   if (self.footer) {
     CGFloat height = 50 + 20 + bottom;
     self.footer.frame = CGRectMake(0, h - height, w, height);
@@ -303,6 +370,15 @@ API_AVAILABLE(ios(14.0))
     self.scroll.contentInset = self.scroll.verticalScrollIndicatorInsets = UIEdgeInsetsMake(0, 0, 70, 0);
   }
   [self paintName];
+}
+
+// The badge follows the name, the way it does in chats.
+- (void)placeBadge {
+  if (!self.badge) return;
+  CGFloat stage = self.stage.bounds.size.width, text = MIN(ceil([self.name sizeThatFits:CGSizeMake(CGFLOAT_MAX, 26)].width), stage - 32 - 28);
+  CGFloat x = floor((stage - text - 28) / 2);
+  self.name.frame = CGRectMake(x, 108, text, 26);
+  self.badge.frame = CGRectMake(x + text + 6, 110, 22, 22);
 }
 
 - (void)paintEquip {
@@ -448,6 +524,12 @@ API_AVAILABLE(ios(14.0))
       label.layer.shadowOffset = CGSizeMake(0, 1);
     }
   }
+  if (self.kind == AAPageBadge) {
+    [self.badge removeFromSuperview];
+    self.badge = AABadgeView(AADict(self.badgeState[@"effectiveBadge"]), 22);
+    if (self.badge) [self.stage addSubview:self.badge];
+    [self placeBadge];
+  }
   if (self.equips) [self paintEquip];
   for (AAAction paint in self.repaint) paint();
 }
@@ -474,6 +556,8 @@ API_AVAILABLE(ios(14.0))
   label.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
   label.textColor = UIColor.labelColor;
   label.accessibilityTraits = UIAccessibilityTraitHeader;
+  UIView *above = self.page.arrangedSubviews.lastObject;
+  if (above) [self.page setCustomSpacing:24 afterView:above];
   [self.page addArrangedSubview:label];
 }
 - (void)note:(NSString *)text {
@@ -499,6 +583,30 @@ API_AVAILABLE(ios(14.0))
       [row addArrangedSubview:j < tiles.count ? tiles[j] : [UIView new]];
     [self.page addArrangedSubview:row];
   }
+}
+- (void)rows:(NSArray<AAChoiceRow *> *)rows {
+  UIStackView *card = [[UIStackView alloc] initWithArrangedSubviews:rows];
+  card.axis = UILayoutConstraintAxisVertical;
+  UIView *back = [UIView new];
+  back.backgroundColor = UIColor.secondarySystemGroupedBackgroundColor;
+  back.layer.cornerRadius = 12;
+  back.layer.cornerCurve = kCACornerCurveContinuous;
+  back.clipsToBounds = YES;
+  card.translatesAutoresizingMaskIntoConstraints = NO;
+  [back addSubview:card];
+  [NSLayoutConstraint activateConstraints:@[
+    [card.topAnchor constraintEqualToAnchor:back.topAnchor], [card.bottomAnchor constraintEqualToAnchor:back.bottomAnchor],
+    [card.leadingAnchor constraintEqualToAnchor:back.leadingAnchor], [card.trailingAnchor constraintEqualToAnchor:back.trailingAnchor]]];
+  for (NSUInteger i = 1; i < rows.count; i++) {
+    UIView *line = [UIView new];
+    line.backgroundColor = UIColor.separatorColor;
+    line.translatesAutoresizingMaskIntoConstraints = NO;
+    [back addSubview:line];
+    [NSLayoutConstraint activateConstraints:@[
+      [line.topAnchor constraintEqualToAnchor:rows[i].topAnchor], [line.heightAnchor constraintEqualToConstant:1 / UIScreen.mainScreen.scale],
+      [line.leadingAnchor constraintEqualToAnchor:back.leadingAnchor constant:58], [line.trailingAnchor constraintEqualToAnchor:back.trailingAnchor]]];
+  }
+  [self.page addArrangedSubview:back];
 }
 - (UIButton *)wideButton:(NSString *)title symbol:(NSString *)symbol action:(SEL)action {
   UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -752,78 +860,124 @@ API_AVAILABLE(ios(14.0))
 #pragma mark badges
 
 - (void)selectBadge:(NSDictionary *)body {
-  AAPost(self.builder, @"profile-badge/select", body, ^(NSDictionary *result) {
+  [self sendBadge:body to:self.scope];
+}
+- (void)sendBadge:(NSDictionary *)body to:(NSInteger)scope {
+  if (self.busy) return;
+  [self setBusy:YES];
+  AAPost(AAProfileBuilder(scope), @"profile-badge/select", body, ^(NSDictionary *result) {
+    [self setBusy:NO];
     NSDictionary *state = AADict(result[@"badgeState"]);
     if (!state.count) { AAError(self, result); return; }
     AAHaptic(AAHapticSuccess);
-    self.badgeState = state;
-    [self rebuild];
-    self.status.text = AAT(@"Badge updated", @"Значок обновлён");
+    if (scope == self.scope) {
+      self.badgeState = state;
+      [self rebuild];
+      self.status.text = AAT(@"Badge updated", @"Значок обновлён");
+    } else self.status.text = AAT(@"Badge copied", @"Значок скопирован");
   });
 }
-- (AATile *)badgeTile:(NSDictionary *)badge title:(NSString *)title body:(NSDictionary *)body locked:(BOOL)locked {
-  AATile *tile = [[AATile alloc] initWithTitle:title];
-  UIView *icon = badge ? AABadgeView(badge, 40) : nil;
-  if (icon) {
-    icon.tag = 77;
-    [tile.plate addSubview:icon];
-  } else [tile.plate addSubview:AAPlateSymbol(!body[@"kind"] ? @"plus" : [body[@"kind"] isEqual:@"inherit"] ? @"globe" : @"nosign")];
+- (BOOL)usesBadge:(NSDictionary *)body {
   NSDictionary *selection = AADict(self.badgeState[@"selection"]);
-  BOOL selected = [selection[@"kind"] isEqual:body[@"kind"]] &&
-      (!body[@"badgeId"] || [selection[@"badgeId"] isEqual:body[@"badgeId"]]) &&
-      (!body[@"stickerId"] || [selection[@"stickerId"] isEqual:body[@"stickerId"]]) &&
-      (!body[@"value"] || [selection[@"value"] isEqual:body[@"value"]]);
-  [tile mark:selected inUse:selected locked:locked];
+  for (NSString *key in body) if (![selection[key] isEqual:body[key]]) return NO;
+  return YES;
+}
+- (AAChoiceRow *)badgeRow:(NSString *)title detail:(NSString *)detail icon:(UIView *)icon body:(NSDictionary *)body {
   __weak AAProfileStudio *weakSelf = self;
-  tile.action = ^{
-    if (locked) { AANotice(weakSelf, AAT(@"You don't have this badge yet.", @"У вас пока нет этого значка.")); return; }
-    if (!body) { [weakSelf emojiBadge]; return; }
-    [weakSelf selectBadge:body];
-  };
+  return [[AAChoiceRow alloc] initWithTitle:title detail:detail icon:icon selected:[self usesBadge:body] opens:NO action:^{ [weakSelf selectBadge:body]; }];
+}
+- (AATile *)stickerTile:(NSDictionary *)sticker {
+  NSDictionary *body = @{@"kind": @"sticker", @"stickerId": sticker[@"stickerId"]};
+  AATile *tile = [[AATile alloc] initWithTitle:AAStr(sticker[@"label"])];
+  UIView *icon = AABadgeView(@{@"kind": @"sticker", @"icon": AAStr(sticker[@"icon"])}, 48);
+  icon.tag = 77;
+  if (icon) [tile.plate addSubview:icon];
+  BOOL selected = [self usesBadge:body];
+  [tile mark:selected inUse:selected locked:NO];
+  __weak AAProfileStudio *weakSelf = self;
+  tile.action = ^{ [weakSelf selectBadge:body]; };
   return tile;
 }
 - (void)emojiBadge {
-  if (![self.badgeState[@"canUseCustom"] boolValue]) {
-    AANotice(self, AAT(@"Emoji and sticker badges need Amino+.", @"Значки-эмодзи и стикеры доступны с Amino+."));
-    return;
-  }
   UIAlertController *dialog = [UIAlertController alertControllerWithTitle:AAT(@"Emoji badge", @"Значок-эмодзи") message:AAT(@"Enter one emoji", @"Введите один эмодзи") preferredStyle:UIAlertControllerStyleAlert];
-  [dialog addTextFieldWithConfigurationHandler:nil];
+  NSDictionary *selection = AADict(self.badgeState[@"selection"]);
+  [dialog addTextFieldWithConfigurationHandler:^(UITextField *field) {
+    if ([selection[@"kind"] isEqual:@"emoji"]) field.text = AAStr(selection[@"value"]);
+  }];
   AAChoice(dialog, AALocalizedString(@"button.save"), ^{
-    NSString *text = dialog.textFields.firstObject.text;
+    NSString *text = [dialog.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     if (!text.length) return;
     [self selectBadge:@{@"kind": @"emoji", @"value": [text substringWithRange:[text rangeOfComposedCharacterSequenceAtIndex:0]]}];
   });
   AASheet(self, dialog, nil);
 }
+- (void)switchBadgeTab:(UISegmentedControl *)tabs {
+  self.badgeTab = tabs.selectedSegmentIndex;
+  [self rebuild];
+}
+// Sends the badge used here to the global profile or everywhere at once.
+- (void)copyBadge {
+  NSDictionary *selection = AADict(self.badgeState[@"selection"]);
+  NSMutableDictionary *body = [NSMutableDictionary dictionary];
+  for (NSString *key in @[@"kind", @"badgeId", @"stickerId", @"value"]) if (AAStr(selection[key]).length) body[key] = selection[key];
+  NSMutableDictionary *everywhere = [body mutableCopy];
+  everywhere[@"applyToAll"] = @YES;
+  UIAlertController *menu = [UIAlertController alertControllerWithTitle:AAT(@"Where do you want to use this?", @"Где использовать значок?")
+      message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+  if (self.scope > 0) AAChoice(menu, AAT(@"Use on global profile", @"В глобальном профиле"), ^{ [self sendBadge:body to:0]; });
+  AAChoice(menu, AAT(@"Use in all communities", @"Во всех сообществах"), ^{ [self sendBadge:everywhere to:0]; });
+  AASheet(self, menu, self.page.arrangedSubviews.lastObject);
+}
 - (void)buildBadge {
   NSDictionary *state = self.badgeState;
-  NSMutableArray *tiles = [NSMutableArray array];
-  if (self.scope > 0) [tiles addObject:[self badgeTile:nil title:AAT(@"Use global", @"Как в глобальном") body:@{@"kind": @"inherit"} locked:NO]];
-  [tiles addObject:[self badgeTile:nil title:AAT(@"None", @"Нет") body:@{@"kind": @"none"} locked:NO]];
-  [tiles addObject:[self badgeTile:nil title:AAT(@"Emoji", @"Эмодзи") body:nil locked:![state[@"canUseCustom"] boolValue]]];
-  [self section:AAT(@"Badge", @"Значок")];
-  [self grid:tiles];
-  NSArray *catalog = AAList(state[@"catalog"]);
-  if (catalog.count) {
-    [self section:AAT(@"Awards", @"Награды")];
-    tiles = [NSMutableArray array];
-    for (NSDictionary *item in catalog)
-      if ([item isKindOfClass:NSDictionary.class])
-        [tiles addObject:[self badgeTile:item title:AAStr(item[@"label"]) body:@{@"kind": @"awarded", @"badgeId": AAStr(item[@"badgeId"])} locked:![item[@"owned"] boolValue]]];
-    [self grid:tiles];
+  BOOL custom = [state[@"canUseCustom"] boolValue];
+  __weak AAProfileStudio *weakSelf = self;
+  [self section:AAT(@"Your collection", @"Ваша коллекция")];
+  UISegmentedControl *tabs = [[UISegmentedControl alloc] initWithItems:@[AAT(@"Badges", @"Значки"), AAT(@"Stickers", @"Стикеры")]];
+  tabs.selectedSegmentIndex = self.badgeTab;
+  [tabs addTarget:self action:@selector(switchBadgeTab:) forControlEvents:UIControlEventValueChanged];
+  [self.page addArrangedSubview:tabs];
+
+  if (self.badgeTab == 0) {
+    NSMutableArray *rows = [NSMutableArray array];
+    [rows addObject:[self badgeRow:AAT(@"No badge", @"Без значка") detail:AAT(@"Keep your custom badge hidden", @"Не показывать значок")
+        icon:AAPlateSymbol(@"nosign") body:@{@"kind": @"none"}]];
+    if (self.scope > 0) [rows addObject:[self badgeRow:AAT(@"Use global profile", @"Как в глобальном профиле") detail:AAT(@"Follow your global profile's choice", @"Показывать тот же значок")
+        icon:AAPlateSymbol(@"globe") body:@{@"kind": @"inherit"}]];
+    if (custom) {
+      NSDictionary *selection = AADict(state[@"selection"]);
+      BOOL used = [selection[@"kind"] isEqual:@"emoji"];
+      UIView *icon = AABadgeView(@{@"kind": @"emoji", @"value": used ? AAStr(selection[@"value"]) : @"😊"}, 28);
+      [rows addObject:[[AAChoiceRow alloc] initWithTitle:AAT(@"Emoji", @"Эмодзи") detail:AAT(@"Choose an emoji from your keyboard", @"Выбрать эмодзи с клавиатуры")
+          icon:icon ?: AAPlateSymbol(@"face.smiling") selected:used opens:YES action:^{ [weakSelf emojiBadge]; }]];
+    }
+    [self rows:rows];
+    [self section:AAT(@"Awarded", @"Награды")];
+    rows = [NSMutableArray array];
+    for (NSDictionary *item in AAList(state[@"grantedBadges"])) {
+      if (![item isKindOfClass:NSDictionary.class] || !AAStr(item[@"badgeId"]).length) continue;
+      [rows addObject:[self badgeRow:AAStr(item[@"label"]) detail:nil icon:AABadgeView(item, 28) ?: AAPlateSymbol(@"rosette")
+          body:@{@"kind": @"awarded", @"badgeId": item[@"badgeId"]}]];
+    }
+    if (rows.count) [self rows:rows];
+    else [self note:AAT(@"Your awarded badges will appear here.", @"Здесь появятся ваши награды.")];
+  } else {
+    NSMutableArray *tiles = [NSMutableArray array];
+    for (NSDictionary *item in AAList(state[@"stickers"]))
+      if ([item isKindOfClass:NSDictionary.class] && AAStr(item[@"stickerId"]).length) [tiles addObject:[self stickerTile:item]];
+    if (!custom) [self note:AAT(@"Customize with emoji and stickers using Amino+.", @"Эмодзи и стикеры доступны с Amino+.")];
+    else if (tiles.count) [self grid:tiles];
+    else [self note:AAT(@"Your saved stickers will appear here.", @"Здесь появятся ваши стикеры.")];
   }
-  NSArray *stickers = AAList(state[@"stickers"]);
-  if (stickers.count && [state[@"canUseCustom"] boolValue]) {
-    [self section:AAT(@"Stickers", @"Стикеры")];
-    tiles = [NSMutableArray array];
-    for (NSDictionary *item in stickers)
-      if ([item isKindOfClass:NSDictionary.class] && AAStr(item[@"stickerId"]).length)
-        [tiles addObject:[self badgeTile:@{@"kind": @"sticker", @"icon": AAStr(item[@"icon"])} title:AAStr(item[@"label"])
-                                    body:@{@"kind": @"sticker", @"stickerId": item[@"stickerId"]} locked:NO]];
-    [self grid:tiles];
+
+  NSString *kind = AAStr(AADict(state[@"selection"])[@"kind"]);
+  if (kind.length && ![kind isEqual:@"inherit"]) {
+    [self section:AAT(@"Other profiles", @"Другие профили")];
+    [self rows:@[[[AAChoiceRow alloc] initWithTitle:AAT(@"Copy to another profile", @"Скопировать в другой профиль") detail:AAT(@"Choose where to use this badge", @"Выберите, где использовать значок")
+        icon:AAPlateSymbol(@"globe") selected:NO opens:YES action:^{ [weakSelf copyBadge]; }]]];
   }
-  [self note:AAT(@"Your badge shows next to your name in chats, profiles and member lists.", @"Значок виден рядом с именем в чатах, профилях и списках.")];
+  [self note:self.scope > 0 ? AAT(@"Your badge shows next to your name in this community.", @"Значок виден рядом с именем в этом сообществе.") :
+      AAT(@"Your badge shows next to your name. Your communities keep their own choices.", @"Значок виден рядом с именем. В сообществах сохраняется свой выбор.")];
 }
 
 #pragma mark card and banner
