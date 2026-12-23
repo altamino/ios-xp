@@ -288,6 +288,24 @@ static NSString *const AASettingsLegacyLiveKitURLKey = @"aa_xp_livekit_url";
 
 #pragma mark - redirection
 
+// The original help pages don't exist on AltAmino; open its help desk instead.
+- (nullable NSString *)supportURLStringFor:(NSString *)string {
+  NSString *original = [AASettings originalDomain];
+  if ([string rangeOfString:original options:NSCaseInsensitiveSearch].location == NSNotFound) {
+    return nil; // nearly every address the app makes
+  }
+  NSURLComponents *url = [NSURLComponents componentsWithString:string];
+  NSString *host = url.host.lowercaseString;
+  BOOL support = [host isEqualToString:[@"support." stringByAppendingString:original]];
+  BOOL help = ([host isEqualToString:original] || [host isEqualToString:[@"www." stringByAppendingString:original]]) &&
+      ([url.path isEqualToString:@"/help.html"] || [url.path isEqualToString:@"/feedback.html"]);
+  if (!support && !help) {
+    return nil;
+  }
+  BOOL ticket = [url.path hasSuffix:@"/requests/new"] || [url.path isEqualToString:@"/feedback.html"];
+  return ticket ? @"https://support.altamino.top/index.php?a=add" : @"https://support.altamino.top/";
+}
+
 - (NSString *)redirectedURLString:(NSString *)string {
   if (!string) {
     return string;
@@ -315,6 +333,13 @@ static NSString *const AASettingsLegacyLiveKitURLKey = @"aa_xp_livekit_url";
   if ([original isEqualToString:baseDomain] &&
       (serviceHost.length == 0 || [serviceHost isEqualToString:original])) {
     return string;
+  }
+
+  if (preset != AASettingsTargetPresetCustom) {
+    NSString *support = [self supportURLStringFor:string];
+    if (support) {
+      return support;
+    }
   }
 
   NSMutableString *result = [string mutableCopy];

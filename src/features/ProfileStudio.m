@@ -3,7 +3,29 @@
 #import <PhotosUI/PhotosUI.h>
 #import <objc/runtime.h>
 
-// Mirrors the Android Profile Studio: a dark preview stage over a sheet of tiles.
+NSString *const AANoteSaved = @"AANoteSaved";
+
+NSString *AAProfilePageTitle(AAProfilePage page) {
+  switch (page) {
+  case AAPageName: return AAT(@"Name color", @"Цвет имени");
+  case AAPageEffect: return AAT(@"Profile effect", @"Эффект профиля");
+  case AAPageBadge: return AAT(@"Profile badge", @"Значок профиля");
+  case AAPageBanner: return AAT(@"Mini-profile banner", @"Баннер мини-профиля");
+  case AAPageCard: return AAT(@"Mini-profile card color", @"Цвет карточки мини-профиля");
+  }
+  return @"";
+}
+NSString *AAProfilePageSymbol(AAProfilePage page) {
+  switch (page) {
+  case AAPageName: return @"textformat";
+  case AAPageEffect: return @"sparkles";
+  case AAPageBadge: return @"rosette";
+  case AAPageBanner: return @"photo";
+  case AAPageCard: return @"paintbrush";
+  }
+  return @"circle";
+}
+
 static NSArray *AASolidPresets(void) {
   return @[@[@"Ruby", @"Рубин", @"#FF4D6D"], @[@"Tangerine", @"Мандарин", @"#FF8A3D"], @[@"Gold", @"Золото", @"#FFC233"],
            @[@"Lime", @"Лайм", @"#9BE15D"], @[@"Teal", @"Бирюза", @"#2EC4B6"], @[@"Sky", @"Небо", @"#3DA5FF"],
@@ -37,13 +59,14 @@ static NSString *AAHex(UIColor *color) {
   if ((self = [super initWithFrame:CGRectZero])) {
     _title = [title copy];
     _plate = [UIView new];
-    _plate.backgroundColor = AAHexColor(@"#2B2B30");
+    _plate.backgroundColor = UIColor.secondarySystemGroupedBackgroundColor;
     _plate.layer.cornerRadius = 14;
+    _plate.layer.cornerCurve = kCACornerCurveContinuous;
     _plate.clipsToBounds = YES;
     _plate.userInteractionEnabled = NO;
     [self addSubview:_plate];
     _caption = [UILabel new];
-    _caption.font = [UIFont systemFontOfSize:11];
+    _caption.font = [UIFont systemFontOfSize:12];
     _caption.textAlignment = NSTextAlignmentCenter;
     _caption.textColor = UIColor.secondaryLabelColor;
     _caption.text = title;
@@ -52,7 +75,7 @@ static NSString *AAHex(UIColor *color) {
     [self addSubview:_caption];
     _check = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"checkmark.circle.fill"]];
     _check.tintColor = UIColor.whiteColor;
-    _check.backgroundColor = UIColor.systemIndigoColor;
+    _check.backgroundColor = UIColor.systemBlueColor;
     _check.layer.cornerRadius = 10; _check.clipsToBounds = YES;
     _check.hidden = YES;
     [self addSubview:_check];
@@ -92,11 +115,12 @@ static NSString *AAHex(UIColor *color) {
 - (void)mark:(BOOL)selected inUse:(BOOL)inUse locked:(BOOL)locked {
   self.check.hidden = !selected;
   self.lock.hidden = !locked;
+  for (UIView *child in self.plate.subviews) if (child != self.lock && [child isKindOfClass:UIImageView.class]) child.alpha = locked ? 0.15 : 1;
   self.plate.layer.borderWidth = selected ? 2.5 : 0;
-  self.plate.layer.borderColor = UIColor.systemIndigoColor.CGColor;
+  self.plate.layer.borderColor = UIColor.systemBlueColor.CGColor;
   self.caption.text = inUse ? AAT(@"In use", @"Используется") : self.title;
-  self.caption.textColor = inUse ? UIColor.systemIndigoColor : UIColor.secondaryLabelColor;
-  self.caption.font = inUse ? [UIFont systemFontOfSize:11 weight:UIFontWeightSemibold] : [UIFont systemFontOfSize:11];
+  self.caption.textColor = inUse ? UIColor.systemBlueColor : UIColor.secondaryLabelColor;
+  self.caption.font = [UIFont systemFontOfSize:12 weight:inUse ? UIFontWeightSemibold : UIFontWeightRegular];
   self.accessibilityLabel = selected ? [self.title stringByAppendingString:AAT(@", selected", @", выбрано")] : self.title;
 }
 - (void)run { AAHaptic(AAHapticSelection); if (self.action) self.action(); }
@@ -107,31 +131,102 @@ static UILabel *AAPlateText(NSString *text, CGFloat size) {
   label.text = text;
   label.textAlignment = NSTextAlignmentCenter;
   label.font = [UIFont systemFontOfSize:size weight:UIFontWeightBold];
-  label.textColor = UIColor.whiteColor;
+  label.textColor = UIColor.labelColor;
   label.adjustsFontSizeToFitWidth = YES;
   return label;
 }
+static UIImageView *AAPlateSymbol(NSString *symbol) {
+  UIImageView *view = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:symbol
+      withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:26 weight:UIImageSymbolWeightRegular]]];
+  view.contentMode = UIViewContentModeCenter;
+  view.tintColor = UIColor.secondaryLabelColor;
+  return view;
+}
+
+#pragma mark - row
+
+// A choice with an icon, a title and a line below it; rows sit together on one card.
+@interface AAChoiceRow : UIControl
+@property(nonatomic,copy) AAAction action;
+@end
+
+@implementation AAChoiceRow
+- (instancetype)initWithTitle:(NSString *)title detail:(NSString *)detail icon:(UIView *)icon selected:(BOOL)selected opens:(BOOL)opens action:(AAAction)action {
+  if ((self = [super initWithFrame:CGRectZero])) {
+    _action = [action copy];
+    UILabel *name = [UILabel new];
+    name.text = title;
+    name.font = [UIFont systemFontOfSize:16];
+    name.textColor = UIColor.labelColor;
+    UILabel *line = [UILabel new];
+    line.text = detail;
+    line.font = [UIFont systemFontOfSize:13];
+    line.textColor = UIColor.secondaryLabelColor;
+    line.numberOfLines = 0;
+    line.hidden = !detail.length;
+    UIStackView *text = [[UIStackView alloc] initWithArrangedSubviews:@[name, line]];
+    text.axis = UILayoutConstraintAxisVertical;
+    text.spacing = 2;
+    UIImageView *mark = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:selected ? @"checkmark" : @"chevron.forward"
+        withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:selected ? 16 : 13 weight:UIImageSymbolWeightSemibold]]];
+    mark.tintColor = selected ? UIColor.systemBlueColor : UIColor.tertiaryLabelColor;
+    mark.contentMode = UIViewContentModeCenter;
+    mark.hidden = !selected && !opens;
+    [mark setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [mark setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    UIView *slot = [UIView new];
+    icon.translatesAutoresizingMaskIntoConstraints = NO;
+    [slot addSubview:icon];
+    UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[slot, text, mark]];
+    row.spacing = 12;
+    row.alignment = UIStackViewAlignmentCenter;
+    row.userInteractionEnabled = NO;
+    row.translatesAutoresizingMaskIntoConstraints = NO;
+    [self addSubview:row];
+    [NSLayoutConstraint activateConstraints:@[
+      [slot.widthAnchor constraintEqualToConstant:32], [slot.heightAnchor constraintEqualToConstant:32],
+      [icon.centerXAnchor constraintEqualToAnchor:slot.centerXAnchor], [icon.centerYAnchor constraintEqualToAnchor:slot.centerYAnchor],
+      [icon.widthAnchor constraintEqualToConstant:28], [icon.heightAnchor constraintEqualToConstant:28],
+      [row.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:14],
+      [row.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-14],
+      [row.topAnchor constraintEqualToAnchor:self.topAnchor constant:10],
+      [row.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-10],
+      [self.heightAnchor constraintGreaterThanOrEqualToConstant:56]]];
+    self.isAccessibilityElement = YES;
+    self.accessibilityLabel = detail.length ? [NSString stringWithFormat:@"%@, %@", title, detail] : title;
+    self.accessibilityTraits = UIAccessibilityTraitButton | (selected ? UIAccessibilityTraitSelected : 0);
+    [self addTarget:self action:@selector(run) forControlEvents:UIControlEventTouchUpInside];
+  }
+  return self;
+}
+- (void)setHighlighted:(BOOL)highlighted {
+  [super setHighlighted:highlighted];
+  self.backgroundColor = highlighted ? UIColor.tertiarySystemFillColor : UIColor.clearColor;
+}
+- (void)run { AAHaptic(AAHapticSelection); if (self.action) self.action(); }
+@end
 
 #pragma mark - studio
 
-typedef NS_ENUM(NSInteger, AAStudioTab) { AATabName, AATabEffect, AATabBadge, AATabNote, AATabMusic, AATabCard };
-
-@interface AAProfileStudio : UIViewController <UISearchBarDelegate>
+// One page of the profile style: a preview on top and the choices under it.
+@interface AAProfileStudio : UIViewController <UIAdaptivePresentationControllerDelegate>
 @property(nonatomic) NSInteger scope;
 @property(nonatomic,strong) id<AABuilder> builder;
 @property(nonatomic,copy) NSString *uid;
-@property(nonatomic,copy) NSDictionary *cosmetics, *badgeState, *note, *music, *card;
-@property(nonatomic,copy) NSArray *cardPresets, *searchResults;
-@property(nonatomic) BOOL cardCustom, loaded;
+@property(nonatomic,copy) NSDictionary *cosmetics, *badgeState, *card;
+@property(nonatomic,copy) NSArray *cardPresets;
+@property(nonatomic) BOOL cardCustom, loaded, busy;
+@property(nonatomic) NSInteger badgeTab;
+@property(nonatomic,strong) UIView *badge;
 @property(nonatomic,copy) NSString *colorMode, *effectMode, *savedColorMode, *savedEffectMode;
 @property(nonatomic,copy) NSArray *colors, *savedColors;
 @property(nonatomic,copy) NSDictionary *effect, *savedEffect;
-@property(nonatomic) AAStudioTab tab;
-@property(nonatomic,strong) UIView *stage, *backdrop, *sheet, *effectLayer;
-@property(nonatomic,strong) UIImageView *avatar;
-@property(nonatomic,strong) UILabel *name, *status, *scopeLabel;
+@property(nonatomic) AAProfilePage kind;
+@property(nonatomic,strong) UIView *stage, *footer, *effectLayer;
+@property(nonatomic,strong) UIImageView *avatar, *backdrop, *bannerView;
+@property(nonatomic,strong) UILabel *name, *status;
 @property(nonatomic,strong) UIButton *equip;
-@property(nonatomic,strong) UIScrollView *tabs, *scroll;
+@property(nonatomic,strong) UIScrollView *scroll;
 @property(nonatomic,strong) UIStackView *page;
 @property(nonatomic,strong) UIActivityIndicatorView *spinner;
 @property(nonatomic,strong) NSMutableArray<AAAction> *repaint;
@@ -162,173 +257,142 @@ API_AVAILABLE(ios(14.0))
 
 @implementation AAProfileStudio
 
-- (NSArray<NSNumber *> *)tabList {
-  return self.scope > 0 ? @[@(AATabName), @(AATabEffect), @(AATabBadge), @(AATabNote), @(AATabMusic), @(AATabCard)]
-                        : @[@(AATabName), @(AATabEffect), @(AATabBadge), @(AATabMusic), @(AATabCard)];
-}
-- (NSString *)tabTitle:(AAStudioTab)tab {
-  switch (tab) {
-  case AATabName: return AAT(@"Name color", @"Цвет имени");
-  case AATabEffect: return AAT(@"Effect", @"Эффект");
-  case AATabBadge: return AAT(@"Badge", @"Значок");
-  case AATabNote: return AAT(@"Note", @"Заметка");
-  case AATabMusic: return AAT(@"Music", @"Музыка");
-  default: return AAT(@"Card", @"Карточка");
-  }
-}
+- (BOOL)equips { return self.kind == AAPageName || self.kind == AAPageEffect; }
 
 - (void)viewDidLoad {
   [super viewDidLoad];
-  self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-  self.view.backgroundColor = UIColor.blackColor;
+  self.title = AAProfilePageTitle(self.kind);
+  self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
+  self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:
+      self.equips ? UIBarButtonSystemItemCancel : UIBarButtonSystemItemDone target:self action:@selector(close)];
   self.repaint = [NSMutableArray array];
   self.uid = AACurrentUserID();
   self.builder = AAProfileBuilder(self.scope);
 
+  self.scroll = [UIScrollView new];
+  self.scroll.alwaysBounceVertical = YES;
+  self.scroll.frame = self.view.bounds;
+  self.scroll.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+  [self.view addSubview:self.scroll];
+
   self.stage = [UIView new];
-  self.backdrop = [UIView new];
-  self.backdrop.userInteractionEnabled = NO;
-  CAGradientLayer *gradient = [CAGradientLayer layer];
-  gradient.colors = @[(id)AAHexColor(@"#2A2A2E").CGColor, (id)AAHexColor(@"#141414").CGColor];
-  [self.backdrop.layer addSublayer:gradient];
-  [self.stage addSubview:self.backdrop];
+  self.stage.backgroundColor = UIColor.secondarySystemGroupedBackgroundColor;
+  self.stage.layer.cornerRadius = 16;
+  self.stage.layer.cornerCurve = kCACornerCurveContinuous;
   self.stage.clipsToBounds = YES;
-  [self.view addSubview:self.stage];
-  self.scopeLabel = [UILabel new];
-  self.scopeLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
-  self.scopeLabel.textColor = [UIColor colorWithWhite:1 alpha:0.7];
-  self.scopeLabel.textAlignment = NSTextAlignmentCenter;
-  self.scopeLabel.text = self.scope > 0 ? AAT(@"This community's profile", @"Профиль в этом сообществе") : AAT(@"Global profile", @"Глобальный профиль");
-  [self.stage addSubview:self.scopeLabel];
+  self.stage.translatesAutoresizingMaskIntoConstraints = NO;
+  [self.scroll addSubview:self.stage];
+  self.backdrop = [UIImageView new];
+  self.bannerView = [UIImageView new];
+  self.bannerView.contentMode = UIViewContentModeScaleAspectFill;
+  [self.stage addSubview:self.backdrop];
+  [self.stage addSubview:self.bannerView];
   self.avatar = [UIImageView new];
   self.avatar.contentMode = UIViewContentModeScaleAspectFill;
   self.avatar.clipsToBounds = YES;
-  self.avatar.backgroundColor = [UIColor colorWithWhite:1 alpha:0.1];
+  self.avatar.backgroundColor = UIColor.tertiarySystemFillColor;
   self.avatar.image = [UIImage systemImageNamed:@"person.fill"];
-  self.avatar.tintColor = [UIColor colorWithWhite:1 alpha:0.5];
-  self.avatar.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.9].CGColor;
-  self.avatar.layer.borderWidth = 3;
+  self.avatar.tintColor = UIColor.tertiaryLabelColor;
+  self.avatar.layer.cornerRadius = 42;
   [self.stage addSubview:self.avatar];
   self.name = [UILabel new];
-  self.name.font = [UIFont systemFontOfSize:22 weight:UIFontWeightBold];
-  self.name.textColor = UIColor.whiteColor;
+  self.name.font = [UIFont systemFontOfSize:20 weight:UIFontWeightBold];
+  self.name.textColor = UIColor.labelColor;
   self.name.textAlignment = NSTextAlignmentCenter;
   self.name.text = AAT(@"Your name", @"Ваше имя");
   [self.stage addSubview:self.name];
   self.status = [UILabel new];
-  self.status.font = [UIFont systemFontOfSize:12];
-  self.status.textColor = [UIColor colorWithWhite:1 alpha:0.8];
+  self.status.font = [UIFont systemFontOfSize:13];
+  self.status.textColor = UIColor.secondaryLabelColor;
   self.status.textAlignment = NSTextAlignmentCenter;
+  self.status.adjustsFontSizeToFitWidth = YES;
+  self.status.text = self.scopeName;
   [self.stage addSubview:self.status];
 
-  self.sheet = [UIView new];
-  self.sheet.backgroundColor = UIColor.systemBackgroundColor;
-  self.sheet.layer.cornerRadius = 18;
-  self.sheet.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
-  [self.view addSubview:self.sheet];
-  UIButton *close = [UIButton buttonWithType:UIButtonTypeSystem];
-  [close setImage:[UIImage systemImageNamed:@"xmark"] forState:UIControlStateNormal];
-  close.tintColor = UIColor.labelColor;
-  close.accessibilityLabel = AAT(@"Close", @"Закрыть");
-  close.frame = CGRectMake(8, 6, 40, 40);
-  [close addTarget:self action:@selector(close) forControlEvents:UIControlEventTouchUpInside];
-  [self.sheet addSubview:close];
-  UILabel *title = [UILabel new];
-  title.text = AAT(@"Profile style", @"Стиль профиля");
-  title.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
-  title.textAlignment = NSTextAlignmentCenter;
-  title.tag = 11;
-  [self.sheet addSubview:title];
-  self.equip = [UIButton buttonWithType:UIButtonTypeSystem];
-  [self.equip setImage:[UIImage systemImageNamed:@"checkmark"] forState:UIControlStateNormal];
-  self.equip.accessibilityLabel = AAT(@"Equip", @"Применить");
-  [self.equip addTarget:self action:@selector(save) forControlEvents:UIControlEventTouchUpInside];
-  [self.sheet addSubview:self.equip];
-
-  self.tabs = [UIScrollView new];
-  self.tabs.showsHorizontalScrollIndicator = NO;
-  [self.sheet addSubview:self.tabs];
-  self.scroll = [UIScrollView new];
-  self.scroll.alwaysBounceVertical = YES;
-  self.scroll.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
-  [self.sheet addSubview:self.scroll];
   self.page = [UIStackView new];
   self.page.axis = UILayoutConstraintAxisVertical;
-  self.page.spacing = 14;
+  self.page.spacing = 12;
   self.page.translatesAutoresizingMaskIntoConstraints = NO;
   [self.scroll addSubview:self.page];
   UILayoutGuide *content = self.scroll.contentLayoutGuide, *frame = self.scroll.frameLayoutGuide;
   [NSLayoutConstraint activateConstraints:@[
-    [self.page.topAnchor constraintEqualToAnchor:content.topAnchor constant:6],
-    [self.page.bottomAnchor constraintEqualToAnchor:content.bottomAnchor],
+    [self.stage.topAnchor constraintEqualToAnchor:content.topAnchor constant:12],
+    [self.stage.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:16],
+    [self.stage.widthAnchor constraintEqualToAnchor:frame.widthAnchor constant:-32],
+    [self.stage.heightAnchor constraintEqualToConstant:176],
+    [self.page.topAnchor constraintEqualToAnchor:self.stage.bottomAnchor constant:20],
+    [self.page.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-24],
     [self.page.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:16],
     [self.page.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-16],
     [self.page.widthAnchor constraintEqualToAnchor:frame.widthAnchor constant:-32]]];
+
+  if (self.equips) {
+    UIVisualEffectView *footer = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterial]];
+    self.footer = footer;
+    [self.view addSubview:footer];
+    self.equip = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.equip.titleLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
+    self.equip.layer.cornerRadius = 14;
+    self.equip.layer.cornerCurve = kCACornerCurveContinuous;
+    [self.equip addTarget:self action:@selector(save) forControlEvents:UIControlEventTouchUpInside];
+    [footer.contentView addSubview:self.equip];
+    [self paintEquip];
+  }
   self.spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
-  [self.sheet addSubview:self.spinner];
-  [self.spinner startAnimating];
-  [self buildTabs];
+  [self setBusy:YES];
   [self load];
+}
+
+- (void)setBusy:(BOOL)busy {
+  _busy = busy;
+  busy ? [self.spinner startAnimating] : [self.spinner stopAnimating];
+  self.navigationItem.rightBarButtonItem = busy ? [[UIBarButtonItem alloc] initWithCustomView:self.spinner] : nil;
+}
+
+- (NSString *)scopeName {
+  return self.scope > 0 ? AAT(@"This community's profile", @"Профиль в этом сообществе") : AAT(@"Global profile", @"Глобальный профиль");
 }
 
 - (void)viewDidLayoutSubviews {
   [super viewDidLayoutSubviews];
-  CGFloat w = self.view.bounds.size.width, h = self.view.bounds.size.height;
-  CGFloat top = self.view.safeAreaInsets.top;
-  CGFloat stage = MAX(250, h * 0.38);
-  self.stage.frame = CGRectMake(0, 0, w, stage + 18);
-  self.backdrop.frame = self.stage.bounds;
-  self.backdrop.layer.sublayers.firstObject.frame = self.backdrop.bounds;
-  self.effectLayer.frame = self.stage.bounds;
-  self.scopeLabel.frame = CGRectMake(0, top + 10, w, 16);
-  CGFloat mid = top + (stage - top) / 2 + 4;
-  self.avatar.frame = CGRectMake(w / 2 - 52, mid - 72, 104, 104);
-  self.avatar.layer.cornerRadius = 52;
-  self.name.frame = CGRectMake(24, CGRectGetMaxY(self.avatar.frame) + 10, w - 48, 28);
-  self.status.frame = CGRectMake(24, CGRectGetMaxY(self.name.frame) + 4, w - 48, 16);
-  self.sheet.frame = CGRectMake(0, stage, w, h - stage);
-  [self.sheet viewWithTag:11].frame = CGRectMake(56, 6, w - 112, 40);
-  self.equip.frame = CGRectMake(w - 48, 6, 40, 40);
-  self.tabs.frame = CGRectMake(0, 48, w, 40);
-  CGFloat bottom = self.view.safeAreaInsets.bottom;
-  self.scroll.frame = CGRectMake(0, 92, w, self.sheet.bounds.size.height - 92);
-  self.scroll.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
-  self.scroll.contentInset = UIEdgeInsetsMake(0, 0, bottom + 28, 0);
-  self.scroll.scrollIndicatorInsets = UIEdgeInsetsMake(0, 0, bottom, 0);
-  self.spinner.center = CGPointMake(w / 2, 160);
+  CGFloat w = self.view.bounds.size.width, h = self.view.bounds.size.height, bottom = self.view.safeAreaInsets.bottom;
+  CGFloat stage = w - 32;
+  CGRect card = CGRectMake(0, 0, stage, 176);
+  self.backdrop.frame = self.bannerView.frame = self.effectLayer.frame = card;
+  self.avatar.frame = CGRectMake(stage / 2 - 42, 16, 84, 84);
+  self.name.frame = CGRectMake(16, 108, stage - 32, 26);
+  self.status.frame = CGRectMake(16, 138, stage - 32, 18);
+  [self placeBadge];
+  if (self.footer) {
+    CGFloat height = 50 + 20 + bottom;
+    self.footer.frame = CGRectMake(0, h - height, w, height);
+    self.equip.frame = CGRectMake(16, 10, w - 32, 50);
+    self.scroll.contentInset = self.scroll.verticalScrollIndicatorInsets = UIEdgeInsetsMake(0, 0, 70, 0);
+  }
   [self paintName];
 }
 
-- (void)buildTabs {
-  for (UIView *child in self.tabs.subviews) [child removeFromSuperview];
-  CGFloat x = 12;
-  for (NSNumber *value in self.tabList) {
-    AAStudioTab tab = value.integerValue;
-    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
-    [button setTitle:[self tabTitle:tab] forState:UIControlStateNormal];
-    button.titleLabel.font = [UIFont systemFontOfSize:14 weight:tab == self.tab ? UIFontWeightSemibold : UIFontWeightRegular];
-    button.tintColor = tab == self.tab ? UIColor.whiteColor : UIColor.secondaryLabelColor;
-    button.backgroundColor = tab == self.tab ? UIColor.systemIndigoColor : UIColor.secondarySystemBackgroundColor;
-    button.contentEdgeInsets = UIEdgeInsetsMake(0, 14, 0, 14);
-    [button sizeToFit];
-    button.frame = CGRectMake(x, 4, button.bounds.size.width, 32);
-    button.layer.cornerRadius = 16;
-    button.tag = tab;
-    [button addTarget:self action:@selector(pickTab:) forControlEvents:UIControlEventTouchUpInside];
-    [self.tabs addSubview:button];
-    x += button.bounds.size.width + 8;
-  }
-  self.tabs.contentSize = CGSizeMake(x + 4, 40);
+// The badge follows the name, the way it does in chats.
+- (void)placeBadge {
+  if (!self.badge) return;
+  CGFloat stage = self.stage.bounds.size.width, text = MIN(ceil([self.name sizeThatFits:CGSizeMake(CGFLOAT_MAX, 26)].width), stage - 32 - 28);
+  CGFloat x = floor((stage - text - 28) / 2);
+  self.name.frame = CGRectMake(x, 108, text, 26);
+  self.badge.frame = CGRectMake(x + text + 6, 110, 22, 22);
 }
 
-- (void)pickTab:(UIButton *)button {
-  if (button.tag == self.tab) return;
-  AAHaptic(AAHapticSelection);
-  self.tab = button.tag;
-  [self buildTabs];
-  [self rebuild];
-  [self.scroll setContentOffset:CGPointMake(0, -self.scroll.contentInset.top) animated:NO];
+- (void)paintEquip {
+  BOOL ready = self.loaded && self.dirty;
+  self.equip.enabled = ready;
+  [self.equip setTitle:!self.loaded || self.dirty ? AAT(@"Equip", @"Применить") : AAT(@"Equipped", @"Применено") forState:UIControlStateNormal];
+  self.equip.backgroundColor = ready ? UIColor.systemBlueColor : UIColor.tertiarySystemFillColor;
+  self.equip.tintColor = UIColor.whiteColor;
+  [self.equip setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+  [self.equip setTitleColor:UIColor.tertiaryLabelColor forState:UIControlStateDisabled];
 }
+
+- (BOOL)presentationControllerShouldDismiss:(UIPresentationController *)controller { return !(self.loaded && self.dirty); }
+- (void)presentationControllerDidAttemptToDismiss:(UIPresentationController *)controller { [self close]; }
 
 #pragma mark loading
 
@@ -339,7 +403,7 @@ API_AVAILABLE(ios(14.0))
 
 - (void)load {
   if (!self.builder || !self.uid.length) {
-    [self.spinner stopAnimating];
+    [self setBusy:NO];
     self.status.text = AAT(@"Sign in to edit your profile style.", @"Войдите, чтобы изменить стиль профиля.");
     return;
   }
@@ -352,44 +416,37 @@ API_AVAILABLE(ios(14.0))
     if (AAStr(profile[@"icon"]).length) AAImage(weakSelf.avatar, profile[@"icon"]);
     dispatch_group_leave(group);
   }];
-  dispatch_group_enter(group);
-  [self get:@"cosmetics/me" builder:self.builder done:^(NSDictionary *r) {
-    weakSelf.cosmetics = AADict(r[@"cosmetics"]);
-    dispatch_group_leave(group);
-  }];
-  dispatch_group_enter(group);
-  [self get:@"profile-badge/me" builder:self.builder done:^(NSDictionary *r) {
-    weakSelf.badgeState = AADict(r[@"badgeState"]);
-    dispatch_group_leave(group);
-  }];
-  if (self.scope > 0) {
+  __block BOOL failed = NO;
+  void (^fetch)(NSString *, void (^)(NSDictionary *)) = ^(NSString *path, void (^use)(NSDictionary *)) {
     dispatch_group_enter(group);
-    [self get:@"profile-note" builder:self.builder done:^(NSDictionary *r) {
-      weakSelf.note = AADict(r[@"note"]);
+    [weakSelf get:path builder:weakSelf.builder done:^(NSDictionary *r) {
+      use(r);
       dispatch_group_leave(group);
     }];
+  };
+  if (self.equips) fetch(@"cosmetics/me", ^(NSDictionary *r) {
+    weakSelf.cosmetics = AADict(r[@"cosmetics"]);
+    failed = failed || !weakSelf.cosmetics.count;
+  });
+  else if (self.kind == AAPageBadge) fetch(@"profile-badge/me", ^(NSDictionary *r) {
+    weakSelf.badgeState = AADict(r[@"badgeState"]);
+    failed = failed || !weakSelf.badgeState.count;
+  });
+  else {
+    fetch([NSString stringWithFormat:@"user-profile/%@/banner", self.uid], ^(NSDictionary *r) {
+      weakSelf.card = r ?: @{};
+      failed = failed || !r;
+    });
+    if (self.kind == AAPageCard) fetch(@"user-profile/me/card-color/options", ^(NSDictionary *r) {
+      weakSelf.cardPresets = AAList(r[@"presets"]);
+      weakSelf.cardCustom = [r[@"customAllowed"] boolValue];
+    });
   }
-  dispatch_group_enter(group);
-  [self get:[NSString stringWithFormat:@"user-profile/%@/music", self.uid] builder:self.builder done:^(NSDictionary *r) {
-    weakSelf.music = AADict(r[@"music"]);
-    dispatch_group_leave(group);
-  }];
-  dispatch_group_enter(group);
-  [self get:[NSString stringWithFormat:@"user-profile/%@/banner", self.uid] builder:self.builder done:^(NSDictionary *r) {
-    weakSelf.card = r ?: @{};
-    dispatch_group_leave(group);
-  }];
-  dispatch_group_enter(group);
-  [self get:@"user-profile/me/card-color/options" builder:self.builder done:^(NSDictionary *r) {
-    weakSelf.cardPresets = AAList(r[@"presets"]);
-    weakSelf.cardCustom = [r[@"customAllowed"] boolValue];
-    dispatch_group_leave(group);
-  }];
   dispatch_group_notify(group, dispatch_get_main_queue(), ^{
     AAProfileStudio *studio = weakSelf;
     if (!studio) return;
-    [studio.spinner stopAnimating];
-    if (!studio.cosmetics.count) {
+    [studio setBusy:NO];
+    if (failed) {
       studio.status.text = AAT(@"Couldn’t load your profile style.", @"Не удалось загрузить стиль профиля.");
       return;
     }
@@ -436,7 +493,7 @@ API_AVAILABLE(ios(14.0))
   return AADict(AADict(self.cosmetics[@"global"])[@"profileEffect"]).count ? AADict(self.cosmetics[@"global"])[@"profileEffect"] : nil;
 }
 - (void)paintName {
-  AAPaintLabel(self.name, AAColorsFromHex(self.previewColors));
+  if (self.equips) AAPaintLabel(self.name, AAColorsFromHex(self.previewColors));
 }
 - (void)refreshPreview {
   [self paintName];
@@ -449,13 +506,31 @@ API_AVAILABLE(ios(14.0))
     if (self.effectLayer) {
       self.effectLayer.frame = self.stage.bounds;
       self.effectLayer.userInteractionEnabled = NO;
-      [self.stage insertSubview:self.effectLayer aboveSubview:self.backdrop];
+      [self.stage insertSubview:self.effectLayer aboveSubview:self.bannerView];
     }
   }
-  if (self.tab == AATabName || self.tab == AATabEffect)
-    self.status.text = self.dirty ? AAT(@"Preview — tap ✓ to equip", @"Предпросмотр — нажмите ✓, чтобы применить") : AAT(@"Equipped", @"Применено");
-  self.equip.enabled = self.dirty;
-  self.equip.tintColor = self.dirty ? UIColor.systemIndigoColor : UIColor.tertiaryLabelColor;
+  if (!self.equips && self.card) {
+    NSString *color = AAStr(self.card[@"cardColor"]), *banner = AAStr(AADict(self.card[@"banner"])[@"url"]);
+    NSArray *colors = AAColorsFromHex([color componentsSeparatedByString:@","]);
+    self.backdrop.image = colors ? AAGradientImage(colors, CGSizeMake(320, 176), NO) : nil;
+    self.bannerView.hidden = !banner.length;
+    if (banner.length) AAImage(self.bannerView, banner);
+    BOOL filled = colors || banner.length;
+    self.name.textColor = filled ? UIColor.whiteColor : UIColor.labelColor;
+    self.status.textColor = filled ? UIColor.whiteColor : UIColor.secondaryLabelColor;
+    for (UILabel *label in @[self.name, self.status]) {
+      label.layer.shadowOpacity = filled ? 0.5 : 0;
+      label.layer.shadowRadius = 3;
+      label.layer.shadowOffset = CGSizeMake(0, 1);
+    }
+  }
+  if (self.kind == AAPageBadge) {
+    [self.badge removeFromSuperview];
+    self.badge = AABadgeView(AADict(self.badgeState[@"effectiveBadge"]), 22);
+    if (self.badge) [self.stage addSubview:self.badge];
+    [self placeBadge];
+  }
+  if (self.equips) [self paintEquip];
   for (AAAction paint in self.repaint) paint();
 }
 
@@ -465,36 +540,37 @@ API_AVAILABLE(ios(14.0))
   [self.repaint removeAllObjects];
   for (UIView *child in self.page.arrangedSubviews) [child removeFromSuperview];
   if (!self.loaded) return;
-  switch (self.tab) {
-  case AATabName: [self buildName]; break;
-  case AATabEffect: [self buildEffect]; break;
-  case AATabBadge: [self buildBadge]; break;
-  case AATabNote: [self buildNote]; break;
-  case AATabMusic: [self buildMusic]; break;
-  default: [self buildCard];
+  switch (self.kind) {
+  case AAPageName: [self buildName]; break;
+  case AAPageEffect: [self buildEffect]; break;
+  case AAPageBadge: [self buildBadge]; break;
+  case AAPageBanner: [self buildBanner]; break;
+  case AAPageCard: [self buildCard]; break;
   }
-  if (self.tab != AATabName && self.tab != AATabEffect) self.status.text = @"";
   [self refreshPreview];
   [self.view setNeedsLayout];
 }
 - (void)section:(NSString *)text {
   UILabel *label = [UILabel new];
-  label.text = text.uppercaseString;
-  label.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
-  label.textColor = UIColor.secondaryLabelColor;
+  label.text = text;
+  label.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
+  label.textColor = UIColor.labelColor;
+  label.accessibilityTraits = UIAccessibilityTraitHeader;
+  UIView *above = self.page.arrangedSubviews.lastObject;
+  if (above) [self.page setCustomSpacing:24 afterView:above];
   [self.page addArrangedSubview:label];
 }
 - (void)note:(NSString *)text {
   UILabel *label = [UILabel new];
   label.text = text;
   label.numberOfLines = 0;
-  label.font = [UIFont systemFontOfSize:12];
-  label.textColor = UIColor.tertiaryLabelColor;
+  label.font = [UIFont systemFontOfSize:13];
+  label.textColor = UIColor.secondaryLabelColor;
   [self.page addArrangedSubview:label];
 }
 - (void)grid:(NSArray<AATile *> *)tiles {
   CGFloat width = self.view.bounds.size.width - 32;
-  NSInteger columns = width > 500 ? 6 : 4;
+  NSInteger columns = width > 500 ? 6 : 3;
   CGFloat side = floor((width - (columns - 1) * 12) / columns);
   for (NSUInteger i = 0; i < tiles.count; i += columns) {
     UIStackView *row = [UIStackView new];
@@ -508,21 +584,47 @@ API_AVAILABLE(ios(14.0))
     [self.page addArrangedSubview:row];
   }
 }
+- (void)rows:(NSArray<AAChoiceRow *> *)rows {
+  UIStackView *card = [[UIStackView alloc] initWithArrangedSubviews:rows];
+  card.axis = UILayoutConstraintAxisVertical;
+  UIView *back = [UIView new];
+  back.backgroundColor = UIColor.secondarySystemGroupedBackgroundColor;
+  back.layer.cornerRadius = 12;
+  back.layer.cornerCurve = kCACornerCurveContinuous;
+  back.clipsToBounds = YES;
+  card.translatesAutoresizingMaskIntoConstraints = NO;
+  [back addSubview:card];
+  [NSLayoutConstraint activateConstraints:@[
+    [card.topAnchor constraintEqualToAnchor:back.topAnchor], [card.bottomAnchor constraintEqualToAnchor:back.bottomAnchor],
+    [card.leadingAnchor constraintEqualToAnchor:back.leadingAnchor], [card.trailingAnchor constraintEqualToAnchor:back.trailingAnchor]]];
+  for (NSUInteger i = 1; i < rows.count; i++) {
+    UIView *line = [UIView new];
+    line.backgroundColor = UIColor.separatorColor;
+    line.translatesAutoresizingMaskIntoConstraints = NO;
+    [back addSubview:line];
+    [NSLayoutConstraint activateConstraints:@[
+      [line.topAnchor constraintEqualToAnchor:rows[i].topAnchor], [line.heightAnchor constraintEqualToConstant:1 / UIScreen.mainScreen.scale],
+      [line.leadingAnchor constraintEqualToAnchor:back.leadingAnchor constant:58], [line.trailingAnchor constraintEqualToAnchor:back.trailingAnchor]]];
+  }
+  [self.page addArrangedSubview:back];
+}
 - (UIButton *)wideButton:(NSString *)title symbol:(NSString *)symbol action:(SEL)action {
   UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
   [button setTitle:[@"  " stringByAppendingString:title] forState:UIControlStateNormal];
   if (symbol) [button setImage:[UIImage systemImageNamed:symbol] forState:UIControlStateNormal];
   button.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
-  button.backgroundColor = UIColor.secondarySystemBackgroundColor;
+  button.backgroundColor = UIColor.secondarySystemGroupedBackgroundColor;
   button.layer.cornerRadius = 12;
-  [button.heightAnchor constraintEqualToConstant:46].active = YES;
+  button.layer.cornerCurve = kCACornerCurveContinuous;
+  [button.heightAnchor constraintEqualToConstant:50].active = YES;
   if (action) [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
   return button;
 }
 
 - (AATile *)colorTile:(NSArray *)hex title:(NSString *)title mode:(NSString *)mode locked:(BOOL)locked {
   AATile *tile = [[AATile alloc] initWithTitle:title];
-  UILabel *plate = AAPlateText(hex ? @"Aa" : ([mode isEqual:@"none"] ? @"⌀" : @"Aa"), 24);
+  UILabel *plate = AAPlateText([mode isEqual:@"none"] ? @"" : @"Aa", 28);
+  if ([mode isEqual:@"none"]) [tile.plate addSubview:AAPlateSymbol(@"nosign")];
   [tile.plate addSubview:plate];
   __weak AAProfileStudio *weakSelf = self;
   __weak AATile *weakTile = tile;
@@ -576,7 +678,7 @@ API_AVAILABLE(ios(14.0))
     BOOL mine = [studio.colorMode isEqual:@"custom"] && !preset && studio.colors.count;
     [weakCustom mark:mine inUse:NO locked:!plus];
     weakPlus.text = mine ? @"Aa" : @"+";
-    weakPlus.font = [UIFont systemFontOfSize:mine ? 24 : 30 weight:UIFontWeightBold];
+    weakPlus.font = [UIFont systemFontOfSize:mine ? 28 : 30 weight:UIFontWeightBold];
     weakCustom.paint = ^{ AAPaintLabel(weakPlus, mine ? AAColorsFromHex(weakSelf.colors) : nil); };
     weakCustom.paint();
   }];
@@ -655,7 +757,7 @@ API_AVAILABLE(ios(14.0))
     glyph.alpha = 0.35;
     [tile.plate addSubview:glyph];
   } else {
-    [tile.plate addSubview:AAPlateText(@"⌀", 26)];
+    [tile.plate addSubview:AAPlateSymbol([mode isEqual:@"none"] || self.scope <= 0 ? @"nosign" : @"globe")];
   }
   if (!owned) tile.caption.text = [NSString stringWithFormat:@"%@ · %@", title, effect[@"price"]];
   __weak AAProfileStudio *weakSelf = self;
@@ -732,247 +834,150 @@ API_AVAILABLE(ios(14.0))
   body[@"profileEffectMode"] = self.effectMode;
   body[@"profileEffect"] = [self.effectMode isEqual:@"custom"] ? @{@"effectId": AAStr(self.effect[@"effectId"])} : NSNull.null;
   self.equip.enabled = NO;
+  [self setBusy:YES];
   AAPost(self.builder, @"cosmetics/me", body, ^(NSDictionary *result) {
+    [self setBusy:NO];
     NSDictionary *saved = AADict(result[@"cosmetics"]);
-    if (!saved.count) { self.equip.enabled = YES; AAError(self, result); return; }
+    if (!saved.count) { [self paintEquip]; AAError(self, result); return; }
     AAHaptic(AAHapticSuccess);
     self.cosmetics = saved;
     [self resetChoices];
-    self.status.text = AAT(@"Profile style equipped", @"Стиль профиля применён");
     [self rebuild];
   });
 }
 
+- (void)leave { [self dismissViewControllerAnimated:YES completion:nil]; }
 - (void)close {
-  if (!self.dirty) { AAStopProfileMusic(); [self dismissViewControllerAnimated:YES completion:nil]; return; }
+  if (!self.loaded || !self.dirty) { [self leave]; return; }
   UIAlertController *ask = [UIAlertController alertControllerWithTitle:AAT(@"You haven't equipped your changes.", @"Изменения не применены.")
       message:nil preferredStyle:UIAlertControllerStyleActionSheet];
   AAChoice(ask, AAT(@"Equip", @"Применить"), ^{ [self save]; });
-  [ask addAction:[UIAlertAction actionWithTitle:AAT(@"Discard changes", @"Отменить изменения") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
-    AAStopProfileMusic();
-    [self dismissViewControllerAnimated:YES completion:nil];
-  }]];
-  AASheet(self, ask, self.equip);
+  [ask addAction:[UIAlertAction actionWithTitle:AAT(@"Discard changes", @"Отменить изменения") style:UIAlertActionStyleDestructive
+      handler:^(UIAlertAction *a) { [self leave]; }]];
+  AASheet(self, ask, self.navigationController.navigationBar);
 }
 
 #pragma mark badges
 
 - (void)selectBadge:(NSDictionary *)body {
-  AAPost(self.builder, @"profile-badge/select", body, ^(NSDictionary *result) {
+  [self sendBadge:body to:self.scope];
+}
+- (void)sendBadge:(NSDictionary *)body to:(NSInteger)scope {
+  if (self.busy) return;
+  [self setBusy:YES];
+  AAPost(AAProfileBuilder(scope), @"profile-badge/select", body, ^(NSDictionary *result) {
+    [self setBusy:NO];
     NSDictionary *state = AADict(result[@"badgeState"]);
     if (!state.count) { AAError(self, result); return; }
     AAHaptic(AAHapticSuccess);
-    self.badgeState = state;
-    [self rebuild];
-    self.status.text = AAT(@"Badge updated", @"Значок обновлён");
+    if (scope == self.scope) {
+      self.badgeState = state;
+      [self rebuild];
+      self.status.text = AAT(@"Badge updated", @"Значок обновлён");
+    } else self.status.text = AAT(@"Badge copied", @"Значок скопирован");
   });
 }
-- (AATile *)badgeTile:(NSDictionary *)badge title:(NSString *)title body:(NSDictionary *)body locked:(BOOL)locked {
-  AATile *tile = [[AATile alloc] initWithTitle:title];
-  UIView *icon = badge ? AABadgeView(badge, 40) : nil;
-  if (icon) {
-    icon.tag = 77;
-    [tile.plate addSubview:icon];
-  } else [tile.plate addSubview:AAPlateText(body[@"kind"] ? @"⌀" : @"+", 26)];
+- (BOOL)usesBadge:(NSDictionary *)body {
   NSDictionary *selection = AADict(self.badgeState[@"selection"]);
-  BOOL selected = [selection[@"kind"] isEqual:body[@"kind"]] &&
-      (!body[@"badgeId"] || [selection[@"badgeId"] isEqual:body[@"badgeId"]]) &&
-      (!body[@"stickerId"] || [selection[@"stickerId"] isEqual:body[@"stickerId"]]) &&
-      (!body[@"value"] || [selection[@"value"] isEqual:body[@"value"]]);
-  [tile mark:selected inUse:selected locked:locked];
+  for (NSString *key in body) if (![selection[key] isEqual:body[key]]) return NO;
+  return YES;
+}
+- (AAChoiceRow *)badgeRow:(NSString *)title detail:(NSString *)detail icon:(UIView *)icon body:(NSDictionary *)body {
   __weak AAProfileStudio *weakSelf = self;
-  tile.action = ^{
-    if (locked) { AANotice(weakSelf, AAT(@"You don't have this badge yet.", @"У вас пока нет этого значка.")); return; }
-    if (!body) { [weakSelf emojiBadge]; return; }
-    [weakSelf selectBadge:body];
-  };
+  return [[AAChoiceRow alloc] initWithTitle:title detail:detail icon:icon selected:[self usesBadge:body] opens:NO action:^{ [weakSelf selectBadge:body]; }];
+}
+- (AATile *)stickerTile:(NSDictionary *)sticker {
+  NSDictionary *body = @{@"kind": @"sticker", @"stickerId": sticker[@"stickerId"]};
+  AATile *tile = [[AATile alloc] initWithTitle:AAStr(sticker[@"label"])];
+  UIView *icon = AABadgeView(@{@"kind": @"sticker", @"icon": AAStr(sticker[@"icon"])}, 48);
+  icon.tag = 77;
+  if (icon) [tile.plate addSubview:icon];
+  BOOL selected = [self usesBadge:body];
+  [tile mark:selected inUse:selected locked:NO];
+  __weak AAProfileStudio *weakSelf = self;
+  tile.action = ^{ [weakSelf selectBadge:body]; };
   return tile;
 }
 - (void)emojiBadge {
-  if (![self.badgeState[@"canUseCustom"] boolValue]) {
-    AANotice(self, AAT(@"Emoji and sticker badges need Amino+.", @"Значки-эмодзи и стикеры доступны с Amino+."));
-    return;
-  }
   UIAlertController *dialog = [UIAlertController alertControllerWithTitle:AAT(@"Emoji badge", @"Значок-эмодзи") message:AAT(@"Enter one emoji", @"Введите один эмодзи") preferredStyle:UIAlertControllerStyleAlert];
-  [dialog addTextFieldWithConfigurationHandler:nil];
+  NSDictionary *selection = AADict(self.badgeState[@"selection"]);
+  [dialog addTextFieldWithConfigurationHandler:^(UITextField *field) {
+    if ([selection[@"kind"] isEqual:@"emoji"]) field.text = AAStr(selection[@"value"]);
+  }];
   AAChoice(dialog, AALocalizedString(@"button.save"), ^{
-    NSString *text = dialog.textFields.firstObject.text;
+    NSString *text = [dialog.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     if (!text.length) return;
     [self selectBadge:@{@"kind": @"emoji", @"value": [text substringWithRange:[text rangeOfComposedCharacterSequenceAtIndex:0]]}];
   });
   AASheet(self, dialog, nil);
 }
+- (void)switchBadgeTab:(UISegmentedControl *)tabs {
+  self.badgeTab = tabs.selectedSegmentIndex;
+  [self rebuild];
+}
+// Sends the badge used here to the global profile or everywhere at once.
+- (void)copyBadge {
+  NSDictionary *selection = AADict(self.badgeState[@"selection"]);
+  NSMutableDictionary *body = [NSMutableDictionary dictionary];
+  for (NSString *key in @[@"kind", @"badgeId", @"stickerId", @"value"]) if (AAStr(selection[key]).length) body[key] = selection[key];
+  NSMutableDictionary *everywhere = [body mutableCopy];
+  everywhere[@"applyToAll"] = @YES;
+  UIAlertController *menu = [UIAlertController alertControllerWithTitle:AAT(@"Where do you want to use this?", @"Где использовать значок?")
+      message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+  if (self.scope > 0) AAChoice(menu, AAT(@"Use on global profile", @"В глобальном профиле"), ^{ [self sendBadge:body to:0]; });
+  AAChoice(menu, AAT(@"Use in all communities", @"Во всех сообществах"), ^{ [self sendBadge:everywhere to:0]; });
+  AASheet(self, menu, self.page.arrangedSubviews.lastObject);
+}
 - (void)buildBadge {
   NSDictionary *state = self.badgeState;
-  NSMutableArray *tiles = [NSMutableArray array];
-  if (self.scope > 0) [tiles addObject:[self badgeTile:nil title:AAT(@"Use global", @"Как в глобальном") body:@{@"kind": @"inherit"} locked:NO]];
-  [tiles addObject:[self badgeTile:nil title:AAT(@"None", @"Нет") body:@{@"kind": @"none"} locked:NO]];
-  [tiles addObject:[self badgeTile:nil title:AAT(@"Emoji", @"Эмодзи") body:nil locked:![state[@"canUseCustom"] boolValue]]];
-  [self section:AAT(@"Badge", @"Значок")];
-  [self grid:tiles];
-  NSArray *catalog = AAList(state[@"catalog"]);
-  if (catalog.count) {
-    [self section:AAT(@"Awards", @"Награды")];
-    tiles = [NSMutableArray array];
-    for (NSDictionary *item in catalog)
-      if ([item isKindOfClass:NSDictionary.class])
-        [tiles addObject:[self badgeTile:item title:AAStr(item[@"label"]) body:@{@"kind": @"awarded", @"badgeId": AAStr(item[@"badgeId"])} locked:![item[@"owned"] boolValue]]];
-    [self grid:tiles];
-  }
-  NSArray *stickers = AAList(state[@"stickers"]);
-  if (stickers.count && [state[@"canUseCustom"] boolValue]) {
-    [self section:AAT(@"Stickers", @"Стикеры")];
-    tiles = [NSMutableArray array];
-    for (NSDictionary *item in stickers)
-      if ([item isKindOfClass:NSDictionary.class] && AAStr(item[@"stickerId"]).length)
-        [tiles addObject:[self badgeTile:@{@"kind": @"sticker", @"icon": AAStr(item[@"icon"])} title:AAStr(item[@"label"])
-                                    body:@{@"kind": @"sticker", @"stickerId": item[@"stickerId"]} locked:NO]];
-    [self grid:tiles];
-  }
-  [self note:AAT(@"Your badge shows next to your name in chats, profiles and member lists.", @"Значок виден рядом с именем в чатах, профилях и списках.")];
-}
-
-#pragma mark note
-
-- (void)buildNote {
-  [self section:AAT(@"Note", @"Заметка")];
-  UIView *card = [UIView new];
-  card.backgroundColor = UIColor.secondarySystemBackgroundColor;
-  card.layer.cornerRadius = 14;
-  UILabel *text = [UILabel new];
-  text.numberOfLines = 0;
-  text.font = [UIFont systemFontOfSize:15];
-  text.text = AAStr(self.note[@"text"]).length ? self.note[@"text"] : AAT(@"No note yet.", @"Заметки пока нет.");
-  text.textColor = AAStr(self.note[@"text"]).length ? UIColor.labelColor : UIColor.tertiaryLabelColor;
-  text.translatesAutoresizingMaskIntoConstraints = NO;
-  [card addSubview:text];
-  if (![self.note[@"border"] isEqual:@"none"] && AAStr(self.note[@"text"]).length) {
-    card.layer.borderWidth = 2;
-    card.layer.borderColor = AAHexColor(@"#F2C14E").CGColor;
-  }
-  [NSLayoutConstraint activateConstraints:@[
-    [text.topAnchor constraintEqualToAnchor:card.topAnchor constant:14], [text.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-14],
-    [text.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:14], [text.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-14]]];
-  [self.page addArrangedSubview:card];
-  [self.page addArrangedSubview:[self wideButton:AAT(@"Edit note", @"Изменить заметку") symbol:@"square.and.pencil" action:@selector(editNote)]];
-  [self note:AAT(@"Shows in your mood cloud on this community profile.", @"Видна в облачке настроения в профиле этого сообщества.")];
-}
-- (void)editNote {
-  AAOpenNoteEditor(self, self.scope, ^(NSDictionary *note) {
-    self.note = note ?: @{};
-    [self rebuild];
-  });
-}
-
-#pragma mark music
-
-- (void)buildMusic {
-  [self section:AAT(@"Profile music", @"Музыка профиля")];
-  UIView *pill = AAMusicPill(self.music);
-  if (pill) {
-    UIView *holder = [UIView new];
-    [holder.heightAnchor constraintEqualToConstant:46].active = YES;
-    pill.frame = CGRectMake(0, 0, 230, 46);
-    [holder addSubview:pill];
-    [self.page addArrangedSubview:holder];
-    UIButton *remove = [self wideButton:AAT(@"Remove music", @"Убрать музыку") symbol:@"trash" action:@selector(removeMusic)];
-    remove.tintColor = UIColor.systemRedColor;
-    [self.page addArrangedSubview:remove];
-  } else [self note:AAT(@"No music on this profile yet.", @"На этом профиле пока нет музыки.")];
-  UISearchBar *search = [UISearchBar new];
-  search.placeholder = AAT(@"Search songs", @"Поиск песен");
-  search.searchBarStyle = UISearchBarStyleMinimal;
-  search.delegate = self;
-  [self.page addArrangedSubview:search];
-  for (NSDictionary *track in self.searchResults) [self.page addArrangedSubview:[self trackRow:track]];
-  [self.page addArrangedSubview:[self wideButton:AAT(@"Add from a link", @"Добавить по ссылке") symbol:@"link" action:@selector(musicLink)]];
-  [self note:AAT(@"Search uses Audius. Links can be YouTube, Spotify or an uploaded audio file.", @"Поиск через Audius. Ссылки: YouTube, Spotify или загруженный файл.")];
-}
-- (UIView *)trackRow:(NSDictionary *)track {
-  UIControl *row = [UIControl new];
-  row.backgroundColor = UIColor.secondarySystemBackgroundColor;
-  row.layer.cornerRadius = 12;
-  [row.heightAnchor constraintEqualToConstant:60].active = YES;
-  UIImageView *cover = [[UIImageView alloc] initWithFrame:CGRectMake(8, 8, 44, 44)];
-  cover.layer.cornerRadius = 8; cover.clipsToBounds = YES;
-  cover.contentMode = UIViewContentModeScaleAspectFill;
-  cover.backgroundColor = UIColor.tertiarySystemBackgroundColor;
-  if (AAStr(track[@"cover"]).length) AAImage(cover, track[@"cover"]);
-  [row addSubview:cover];
-  UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(62, 10, 200, 20)];
-  title.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
-  title.text = AAStr(track[@"title"]);
-  title.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-  UILabel *artist = [[UILabel alloc] initWithFrame:CGRectMake(62, 31, 200, 18)];
-  artist.font = [UIFont systemFontOfSize:12];
-  artist.textColor = UIColor.secondaryLabelColor;
-  NSInteger seconds = [track[@"duration"] integerValue];
-  artist.text = seconds > 0 ? [NSString stringWithFormat:@"%@ · %ld:%02ld", AAStr(track[@"artist"]), (long)seconds / 60, (long)seconds % 60] : AAStr(track[@"artist"]);
-  artist.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-  [row addSubview:title]; [row addSubview:artist];
-  UIButton *clip = AAMusicButton(@{@"kind": @"audius", @"url": [NSString stringWithFormat:@"https://api.audius.co/v1/tracks/%@/stream?app_name=AltAmino", AAStr(track[@"trackId"])],
-                                    @"updatedTime": @"preview"});
-  clip.frame = CGRectMake(0, 7, 46, 46);
-  [row addSubview:clip];
-  CGFloat w = self.view.bounds.size.width - 32;
-  row.frame = CGRectMake(0, 0, w, 60);
-  clip.frame = CGRectMake(w - 52, 7, 46, 46);
-  clip.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
-  title.frame = CGRectMake(62, 10, w - 120, 20);
-  artist.frame = CGRectMake(62, 31, w - 120, 18);
+  BOOL custom = [state[@"canUseCustom"] boolValue];
   __weak AAProfileStudio *weakSelf = self;
-  NSString *trackID = AAStr(track[@"trackId"]);
-  objc_setAssociatedObject(row, @selector(aa_noop), ^{
-    UIAlertController *ask = [UIAlertController alertControllerWithTitle:title.text message:AAT(@"Set as your profile music?", @"Сделать музыкой профиля?") preferredStyle:UIAlertControllerStyleAlert];
-    AAChoice(ask, AAT(@"Set music", @"Установить"), ^{ [weakSelf applyMusic:@{@"source": @"audius", @"trackId": trackID}]; });
-    AASheet(weakSelf, ask, nil);
-  }, OBJC_ASSOCIATION_COPY_NONATOMIC);
-  [row addTarget:self action:@selector(trackTapped:) forControlEvents:UIControlEventTouchUpInside];
-  return row;
-}
-- (void)aa_noop {}
-- (void)trackTapped:(UIControl *)row {
-  AAAction action = objc_getAssociatedObject(row, @selector(aa_noop));
-  AAHaptic(AAHapticLight);
-  if (action) action();
-}
-- (void)searchBarSearchButtonClicked:(UISearchBar *)bar {
-  NSString *query = [bar.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
-  [bar resignFirstResponder];
-  if (!query.length) return;
-  [self.spinner startAnimating];
-  AARequestJSON([AAProfileBuilder(0) GET:@"music/search" query:@{@"q": query}], ^(NSDictionary *result) {
-    [self.spinner stopAnimating];
-    self.searchResults = AAList(result[@"trackList"]);
-    if (!self.searchResults.count) AANotice(self, AAT(@"No songs found.", @"Песни не найдены."));
-    [self rebuild];
-  });
-}
-- (void)applyMusic:(NSDictionary *)body {
-  AAPost(self.builder, @"user-profile/me/music", body, ^(NSDictionary *result) {
-    if (!result || ![result.allKeys containsObject:@"music"]) { AAError(self, result); return; }
-    AAHaptic(AAHapticSuccess);
-    AAStopProfileMusic();
-    self.music = AADict(result[@"music"]);
-    self.searchResults = nil;
-    [self rebuild];
-    self.status.text = AAT(@"Music updated", @"Музыка обновлена");
-    [NSNotificationCenter.defaultCenter postNotificationName:@"AAProfileChanged" object:nil];
-  });
-}
-- (void)removeMusic { [self applyMusic:@{@"url": NSNull.null}]; }
-- (void)musicLink {
-  UIAlertController *dialog = [UIAlertController alertControllerWithTitle:AAT(@"Music link", @"Ссылка на музыку") message:AAT(@"YouTube, Spotify or an uploaded audio link", @"YouTube, Spotify или ссылка на загруженный файл") preferredStyle:UIAlertControllerStyleAlert];
-  [dialog addTextFieldWithConfigurationHandler:^(UITextField *field) { field.placeholder = @"https://"; field.keyboardType = UIKeyboardTypeURL; }];
-  [dialog addTextFieldWithConfigurationHandler:^(UITextField *field) { field.placeholder = AAT(@"Title (optional)", @"Название (необязательно)"); }];
-  AAChoice(dialog, AALocalizedString(@"button.save"), ^{
-    NSString *url = [dialog.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
-    if (!url.length) return;
-    NSMutableDictionary *body = [@{@"url": url} mutableCopy];
-    if (dialog.textFields.lastObject.text.length) body[@"title"] = dialog.textFields.lastObject.text;
-    [self applyMusic:body];
-  });
-  AASheet(self, dialog, nil);
+  [self section:AAT(@"Your collection", @"Ваша коллекция")];
+  UISegmentedControl *tabs = [[UISegmentedControl alloc] initWithItems:@[AAT(@"Badges", @"Значки"), AAT(@"Stickers", @"Стикеры")]];
+  tabs.selectedSegmentIndex = self.badgeTab;
+  [tabs addTarget:self action:@selector(switchBadgeTab:) forControlEvents:UIControlEventValueChanged];
+  [self.page addArrangedSubview:tabs];
+
+  if (self.badgeTab == 0) {
+    NSMutableArray *rows = [NSMutableArray array];
+    [rows addObject:[self badgeRow:AAT(@"No badge", @"Без значка") detail:AAT(@"Keep your custom badge hidden", @"Не показывать значок")
+        icon:AAPlateSymbol(@"nosign") body:@{@"kind": @"none"}]];
+    if (self.scope > 0) [rows addObject:[self badgeRow:AAT(@"Use global profile", @"Как в глобальном профиле") detail:AAT(@"Follow your global profile's choice", @"Показывать тот же значок")
+        icon:AAPlateSymbol(@"globe") body:@{@"kind": @"inherit"}]];
+    if (custom) {
+      NSDictionary *selection = AADict(state[@"selection"]);
+      BOOL used = [selection[@"kind"] isEqual:@"emoji"];
+      UIView *icon = AABadgeView(@{@"kind": @"emoji", @"value": used ? AAStr(selection[@"value"]) : @"😊"}, 28);
+      [rows addObject:[[AAChoiceRow alloc] initWithTitle:AAT(@"Emoji", @"Эмодзи") detail:AAT(@"Choose an emoji from your keyboard", @"Выбрать эмодзи с клавиатуры")
+          icon:icon ?: AAPlateSymbol(@"face.smiling") selected:used opens:YES action:^{ [weakSelf emojiBadge]; }]];
+    }
+    [self rows:rows];
+    [self section:AAT(@"Awarded", @"Награды")];
+    rows = [NSMutableArray array];
+    for (NSDictionary *item in AAList(state[@"grantedBadges"])) {
+      if (![item isKindOfClass:NSDictionary.class] || !AAStr(item[@"badgeId"]).length) continue;
+      [rows addObject:[self badgeRow:AAStr(item[@"label"]) detail:nil icon:AABadgeView(item, 28) ?: AAPlateSymbol(@"rosette")
+          body:@{@"kind": @"awarded", @"badgeId": item[@"badgeId"]}]];
+    }
+    if (rows.count) [self rows:rows];
+    else [self note:AAT(@"Your awarded badges will appear here.", @"Здесь появятся ваши награды.")];
+  } else {
+    NSMutableArray *tiles = [NSMutableArray array];
+    for (NSDictionary *item in AAList(state[@"stickers"]))
+      if ([item isKindOfClass:NSDictionary.class] && AAStr(item[@"stickerId"]).length) [tiles addObject:[self stickerTile:item]];
+    if (!custom) [self note:AAT(@"Customize with emoji and stickers using Amino+.", @"Эмодзи и стикеры доступны с Amino+.")];
+    else if (tiles.count) [self grid:tiles];
+    else [self note:AAT(@"Your saved stickers will appear here.", @"Здесь появятся ваши стикеры.")];
+  }
+
+  NSString *kind = AAStr(AADict(state[@"selection"])[@"kind"]);
+  if (kind.length && ![kind isEqual:@"inherit"]) {
+    [self section:AAT(@"Other profiles", @"Другие профили")];
+    [self rows:@[[[AAChoiceRow alloc] initWithTitle:AAT(@"Copy to another profile", @"Скопировать в другой профиль") detail:AAT(@"Choose where to use this badge", @"Выберите, где использовать значок")
+        icon:AAPlateSymbol(@"globe") selected:NO opens:YES action:^{ [weakSelf copyBadge]; }]]];
+  }
+  [self note:self.scope > 0 ? AAT(@"Your badge shows next to your name in this community.", @"Значок виден рядом с именем в этом сообществе.") :
+      AAT(@"Your badge shows next to your name. Your communities keep their own choices.", @"Значок виден рядом с именем. В сообществах сохраняется свой выбор.")];
 }
 
 #pragma mark card and banner
@@ -994,7 +999,7 @@ API_AVAILABLE(ios(14.0))
     UIImageView *fill = [UIImageView new];
     fill.image = AAGradientImage(AAColorsFromHex([color componentsSeparatedByString:@","]), CGSizeMake(80, 80), YES);
     [tile.plate addSubview:fill];
-  } else [tile.plate addSubview:AAPlateText(@"⌀", 26)];
+  } else [tile.plate addSubview:AAPlateSymbol(@"nosign")];
   NSString *current = [self.card[@"cardColor"] isKindOfClass:NSString.class] ? self.card[@"cardColor"] : nil;
   BOOL selected = color ? [current isEqual:color] : !current;
   [tile mark:selected inUse:selected locked:NO];
@@ -1002,32 +1007,24 @@ API_AVAILABLE(ios(14.0))
   tile.action = ^{ [weakSelf setCardColor:color]; };
   return tile;
 }
-- (void)buildCard {
-  [self section:AAT(@"Banner", @"Баннер")];
+- (void)buildBanner {
   NSString *banner = AAStr(AADict(self.card[@"banner"])[@"url"]);
-  if (banner.length) {
-    UIImageView *preview = [UIImageView new];
-    preview.contentMode = UIViewContentModeScaleAspectFill;
-    preview.clipsToBounds = YES;
-    preview.layer.cornerRadius = 14;
-    [preview.heightAnchor constraintEqualToConstant:120].active = YES;
-    AAImage(preview, banner);
-    [self.page addArrangedSubview:preview];
-  }
   [self.page addArrangedSubview:[self wideButton:banner.length ? AAT(@"Change banner", @"Сменить баннер") : AAT(@"Choose banner", @"Выбрать баннер") symbol:@"photo" action:@selector(chooseBanner)]];
   if (banner.length) {
     UIButton *remove = [self wideButton:AAT(@"Remove banner", @"Убрать баннер") symbol:@"trash" action:@selector(removeBanner)];
     remove.tintColor = UIColor.systemRedColor;
     [self.page addArrangedSubview:remove];
   }
-  [self section:AAT(@"Card color", @"Цвет карточки")];
+  [self note:AAT(@"The banner shows on your mini profile in chats.", @"Баннер виден в мини-профиле в чатах.")];
+}
+- (void)buildCard {
   NSMutableArray *tiles = [NSMutableArray arrayWithObject:[self cardTile:nil title:AAT(@"None", @"Нет")]];
   for (NSString *color in self.cardPresets) if ([color isKindOfClass:NSString.class]) [tiles addObject:[self cardTile:color title:@""]];
   NSString *current = [self.card[@"cardColor"] isKindOfClass:NSString.class] ? self.card[@"cardColor"] : nil;
   if (current && ![self.cardPresets containsObject:current]) [tiles addObject:[self cardTile:current title:AAT(@"Custom", @"Свой")]];
   [self grid:tiles];
   if (self.cardCustom) [self.page addArrangedSubview:[self wideButton:AAT(@"Custom gradient", @"Свой градиент") symbol:@"paintpalette" action:@selector(customCard)]];
-  [self note:AAT(@"The banner and card color show on your mini profile in chats.", @"Баннер и цвет карточки видны в мини-профиле в чатах.")];
+  [self note:AAT(@"The color shows on your mini profile in chats.", @"Цвет виден в мини-профиле в чатах.")];
 }
 - (void)customCard {
   UIAlertController *dialog = [UIAlertController alertControllerWithTitle:AAT(@"Custom gradient", @"Свой градиент") message:AAT(@"Two hex colors, like #3A1C71 and #FF6B9D", @"Два цвета, например #3A1C71 и #FF6B9D") preferredStyle:UIAlertControllerStyleAlert];
@@ -1059,7 +1056,7 @@ API_AVAILABLE(ios(14.0))
 }
 - (void)usePickedImage:(NSItemProvider *)provider {
   if (![provider canLoadObjectOfClass:UIImage.class]) return;
-  [self.spinner startAnimating];
+  [self setBusy:YES];
   [provider loadObjectOfClass:UIImage.class completionHandler:^(UIImage *image, NSError *error) {
     UIImage *scaled = nil;
     if ([image isKindOfClass:UIImage.class]) {
@@ -1073,10 +1070,10 @@ API_AVAILABLE(ios(14.0))
     }
     NSData *data = scaled ? UIImageJPEGRepresentation(scaled, 0.85) : nil;
     dispatch_async(dispatch_get_main_queue(), ^{
-      if (!data.length) { [self.spinner stopAnimating]; return; }
+      if (!data.length) { [self setBusy:NO]; return; }
       AARequestJSON([AAProfileBuilder(0) POST:@"media/upload" query:nil data:data contentType:@"image/jpg"], ^(NSDictionary *uploaded) {
         NSString *url = AAStr(uploaded[@"mediaValue"]);
-        if (!url.length) { [self.spinner stopAnimating]; AAError(self, uploaded); return; }
+        if (!url.length) { [self setBusy:NO]; AAError(self, uploaded); return; }
         [self setBanner:url];
       });
     });
@@ -1084,7 +1081,7 @@ API_AVAILABLE(ios(14.0))
 }
 - (void)setBanner:(NSString *)url {
   AAPost(self.builder, @"user-profile/me/banner", @{@"url": url ?: NSNull.null}, ^(NSDictionary *result) {
-    [self.spinner stopAnimating];
+    [self setBusy:NO];
     if (!result || ![result.allKeys containsObject:@"banner"]) { AAError(self, result); return; }
     AAHaptic(AAHapticSuccess);
     NSMutableDictionary *card = [self.card mutableCopy] ?: [NSMutableDictionary dictionary];
@@ -1096,13 +1093,53 @@ API_AVAILABLE(ios(14.0))
 - (void)removeBanner { [self setBanner:nil]; }
 @end
 
-void AAOpenProfileStudio(UIViewController *owner, NSInteger community) {
+void AAOpenProfilePage(UIViewController *owner, NSInteger community, AAProfilePage page) {
   UIViewController *host = owner.viewIfLoaded.window ? owner : AATopController();
   if (!host || host.presentedViewController) return;
   AAProfileStudio *studio = [AAProfileStudio new];
   studio.scope = MAX(0, community);
-  studio.modalPresentationStyle = UIModalPresentationFullScreen;
-  [host presentViewController:studio animated:YES completion:nil];
+  studio.kind = page;
+  UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:studio];
+  nav.modalPresentationStyle = UIModalPresentationPageSheet;
+  // The global profile is dark everywhere in the app; community pages follow the app.
+  if (community <= 0) nav.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+  nav.presentationController.delegate = studio;
+  [host presentViewController:nav animated:YES completion:nil];
+}
+
+@interface AAProfilePageList : UITableViewController
+@property(nonatomic) NSInteger scope;
+@end
+@implementation AAProfilePageList
+- (NSArray<NSNumber *> *)pages { return @[@(AAPageEffect), @(AAPageName), @(AAPageBadge), @(AAPageBanner), @(AAPageCard)]; }
+- (void)viewDidLoad {
+  [super viewDidLoad];
+  self.title = AAT(@"Profile style", @"Стиль профиля");
+  self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(leave)];
+}
+- (void)leave { [self dismissViewControllerAnimated:YES completion:nil]; }
+- (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section { return self.pages.count; }
+- (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)path {
+  UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+  AAProfilePage page = self.pages[path.row].integerValue;
+  cell.textLabel.text = AAProfilePageTitle(page);
+  cell.imageView.image = [UIImage systemImageNamed:AAProfilePageSymbol(page)];
+  cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+  return cell;
+}
+- (void)tableView:(UITableView *)table didSelectRowAtIndexPath:(NSIndexPath *)path {
+  [table deselectRowAtIndexPath:path animated:YES];
+  AAOpenProfilePage(self, self.scope, self.pages[path.row].integerValue);
+}
+@end
+
+void AAOpenProfileStudio(UIViewController *owner, NSInteger community) {
+  UIViewController *host = owner.viewIfLoaded.window ? owner : AATopController();
+  if (!host || host.presentedViewController) return;
+  AAProfilePageList *list = [[AAProfilePageList alloc] initWithStyle:UITableViewStyleInsetGrouped];
+  list.scope = MAX(0, community);
+  UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:list];
+  [host presentViewController:nav animated:YES completion:nil];
 }
 
 #pragma mark - note editor
@@ -1209,6 +1246,8 @@ void AAOpenProfileStudio(UIViewController *owner, NSInteger community) {
     }
     AAHaptic(AAHapticSuccess);
     NSDictionary *saved = AADict(result[@"note"]);
+    [NSNotificationCenter.defaultCenter postNotificationName:AANoteSaved object:nil
+        userInfo:@{@"scope": @(self.scope), @"note": saved ?: @{}}];
     void (^done)(NSDictionary *) = self.done;
     [self dismissViewControllerAnimated:YES completion:^{ if (done) done(saved.count ? saved : nil); }];
   });

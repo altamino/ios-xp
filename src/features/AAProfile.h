@@ -42,11 +42,34 @@ NSString *AAEffectName(NSString *effectID);
 UIView *AAMakeEffectView(NSDictionary *effect, BOOL loop, BOOL mini);
 void AAPlayEffectOnce(UIView *anchor, NSDictionary *effect, NSString *key);
 
+typedef NS_ENUM(NSInteger, AAProfilePage) {
+  AAPageName,
+  AAPageEffect,
+  AAPageBadge,
+  AAPageBanner,
+  AAPageCard,
+};
+
+NSString *AAProfilePageTitle(AAProfilePage page);
+NSString *AAProfilePageSymbol(AAProfilePage page);
+void AAOpenProfilePage(UIViewController *owner, NSInteger community, AAProfilePage page);
+// List of all the pages above, for the tweak settings.
 void AAOpenProfileStudio(UIViewController *owner, NSInteger community);
 void AAOpenNoteEditor(UIViewController *owner, NSInteger community, void (^done)(NSDictionary *note));
+// Posted after a note changes; userInfo holds scope and note.
+extern NSString *const AANoteSaved;
 
-// Profile music playback shared by profile headers and the studio.
-UIView *AAMusicPill(NSDictionary *music);
-// Round play/pause control for previews.
-UIButton *AAMusicButton(NSDictionary *music);
+// The Music block above the bio: a player card, or an invitation on your own profile.
+@interface AAMusicSection : UIView
+@property(nonatomic,strong) UIColor *ink;
+@property(nonatomic) CGFloat inset, bandHeight;
+@property(nonatomic,readonly) CGFloat height;
+@property(nonatomic,copy) void (^onResize)(void);
+- (void)showUser:(NSString *)uid scope:(NSInteger)scope mine:(BOOL)mine;
+- (void)reload;
+// Copies the look of the Bio heading and the divider above it.
+- (void)matchHeading:(UILabel *)label band:(UIView *)band;
+@end
+
+void AAOpenMusicPicker(UIViewController *owner, NSInteger community, BOOL hasMusic);
 void AAStopProfileMusic(void);
