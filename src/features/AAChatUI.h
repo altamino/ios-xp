@@ -2,6 +2,8 @@
 #import "AARequests.h"
 #import "AALocalization.h"
 
+@class PHAsset;
+
 @protocol AAChatSource <NSObject>
 - (id<AAContext>)context;
 - (NSString *)threadID;
@@ -64,6 +66,17 @@ void AAEditMessage(AAChat *chat, NDCChatMessage *message);
 void AAPersonas(AAChat *chat);
 void AACompose(AAChat *chat, NSDictionary *persona, BOOL spoiler);
 void AAChooseMedia(AAChat *chat, BOOL once, BOOL spoiler);
+void AASendAssets(AAChat *chat, NSArray<PHAsset *> *assets, BOOL once, BOOL spoiler);
+// The stock picker the attachment button would have opened, for its camera, library and GIF screens.
+@protocol AAStockPicker <NSObject>
+- (void)setParentViewController:(UIViewController *)controller;
+- (id)settings;
+- (void)didClickCameraButton;
+- (void)didClickPhotoLibraryButton;
+- (void)didClickAddSearchGIFsButton;
+- (void)didClickAddYouTubeButton;
+@end
+void AAOpenAttachments(AAChat *chat, id<AAStockPicker> stock);
 void AAOpenOnce(AAChat *chat, NDCChatMessage *message);
 void AAShowMedia(UIViewController *owner, NSURL *url, BOOL video);
 void AAReactionPicker(AAChat *chat, NDCChatMessage *message);
